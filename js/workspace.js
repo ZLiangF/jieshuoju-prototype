@@ -67,23 +67,31 @@
     if (!state.versions[shotId]) state.versions[shotId] = [];
     return state.versions[shotId];
   }
+  /* 白模不进视频时间轴，只在资产库「白模」和版本历史里出现 */
+  function videoVersions(shotId) {
+    return versionsOf(shotId).filter(function (item) { return item.kind !== "previs"; });
+  }
+  function defaultVersion(shotId) {
+    return videoVersions(shotId)[0] || null;
+  }
   function activeVersion(s) {
-    var list = versionsOf(s.id);
+    var list = videoVersions(s.id);
     if (!list.length) return null;
     if (state.versionId) {
       var hit = list.find(function (item) { return item.id === state.versionId; });
       if (hit) return hit;
     }
-    return list[0];
+    return defaultVersion(s.id);
   }
   function pushVersion(shotId, video) {
     var s = D.shots.find(function (item) { return item.id === shotId; });
     var list = versionsOf(shotId);
-    list.forEach(function (item) { item.isNew = false; });
+    if (!video.silent) list.forEach(function (item) { item.isNew = false; });
     var frame = s && sceneInfo((s.scenes || [])[0]) ? sceneInfo(s.scenes[0]).image : "media/scenes/cemetery.png";
+    var finals = list.filter(function (item) { return item.kind !== "previs"; }).length + 1;
     var entry = {
-      id: "v-" + shotId + "-" + Date.now(),
-      label: "S" + (list.length + 1 < 10 ? "0" : "") + (list.length + 1),
+      id: "v-" + shotId + "-" + Date.now() + "-" + list.length,
+      label: video.label || ("S" + (finals < 10 ? "0" : "") + finals),
       kind: video.kind,
       resolution: video.resolution,
       model: video.model,
@@ -91,9 +99,15 @@
       image: frame,
       duration: s ? s.duration : 10,
       isNew: true,
-      createdAt: Date.now()
+      createdAt: video.createdAt || Date.now()
     };
+    Object.keys(video.meta || {}).forEach(function (key) { entry[key] = video.meta[key]; });
     list.unshift(entry);
+    list.sort(function (a, b) { return b.createdAt - a.createdAt; });
+    if (video.silent) {
+      entry.isNew = false;
+      return entry;
+    }
     state.videos[shotId] = video;
     state.versionId = entry.id;
     return entry;
@@ -124,7 +138,7 @@
         station: false
       };
     });
-    if (!state.versionId && versionsOf(state.shotId).length) state.versionId = versionsOf(state.shotId)[0].id;
+    if (!state.versionId && defaultVersion(state.shotId)) state.versionId = defaultVersion(state.shotId).id;
   }
   function model() { return D.models.find(function (x) { return x.id === state.selectedModel; }); }
   function charById(id) { return D.characters.find(function (a) { return a.id === id; }); }
@@ -241,6 +255,7 @@
         chars: refs.map(charById).filter(Boolean).filter(function (c) { return hit(charLabel(c)); }),
         scenes: refs.filter(function (r) { return refKind(r) === "scene"; }).map(sceneRef).filter(Boolean).filter(function (sc) { return hit(sc.name); }),
         props: refs.map(propById).filter(Boolean).filter(function (p) { return hit(p.name); }),
+        previs: previsAssets([s]).filter(function (p) { return hit(p.name); }),
         materials: []
       };
     }
@@ -250,17 +265,44 @@
       chars: D.characters.filter(inEpisode).filter(function (c) { return hit(charLabel(c)); }),
       scenes: scenes.filter(function (sc) { return hit(sc.name); }),
       props: D.props.filter(inEpisode).filter(function (p) { return hit(p.name); }),
+      previs: previsAssets(D.shots).filter(function (p) { return hit(p.name); }),
       materials: []
     };
   }
 
-  function folderGroup(key, title, items, render, empty) {
+  /* 白模版本作为资产：key = 片段id/版本id，可拖到编辑区当参考视频 */
+  function previsAssets(list) {
+    var out = [];
+    list.forEach(function (sh) {
+      versionsOf(sh.id).forEach(function (v) {
+        if (v.kind === "previs") out.push({ key: sh.id + "/" + v.id, shot: sh, ver: v, name: segCode(sh) + " " + v.label });
+      });
+    });
+    return out;
+  }
+
+  function previsRefOf(s) {
+    if (!s.previsRef) return null;
+    var p = s.previsRef.split("/");
+    var src = D.shots.find(function (item) { return item.id === p[0]; });
+    var ver = src && versionsOf(src.id).find(function (v) { return v.id === p[1]; });
+    return ver ? { key: s.previsRef, shot: src, ver: ver, name: segCode(src) + " " + ver.label, same: src.id === s.id } : null;
+  }
+
+  function previsCard(item) {
+    var refd = shot().previsRef === item.key;
+    return '<div class="acard ws-acard is-previs' + (refd ? " is-ref" : "") + '" role="button" tabindex="0" draggable="true" data-asset="' + item.key + '" data-kind="previs" title="点击打开白模预演，拖到编辑区作为参考视频">' +
+      '<span class="thumb pv-asset-thumb">' + (window.Previs ? Previs.thumbHtml(item.shot) : "") + '<em class="pv-asset-tag">' + (refd ? "已引用" : "白模") + "</em></span>" +
+      '<span class="name">' + item.name + "</span></div>";
+  }
+
+  function folderGroup(key, title, items, render, empty, extra) {
     var collapsed = !!state.collapsedGroups[key];
     var body = "";
     if (!collapsed) {
       body = items.length
-        ? '<div class="ws-lib-body">' + items.map(render).join("") + "</div>"
-        : '<p class="ws-cat-empty">' + empty + "</p>";
+        ? '<div class="ws-lib-body">' + (extra || "") + items.map(render).join("") + "</div>"
+        : '<p class="ws-cat-empty">' + empty + "</p>" + (extra ? '<div class="ws-lib-body">' + extra + "</div>" : "");
     }
     return '<section class="ws-folder' + (collapsed ? " is-collapsed" : "") + '" data-folder="' + key + '">' +
       '<button type="button" class="ws-folder-head" data-act="toggle-folder" data-folder="' + key + '" aria-expanded="' + (collapsed ? "false" : "true") + '">' +
@@ -306,6 +348,8 @@
     var html = folderGroup("char", "角色", g.chars, charCard, emptyScope + "角色") +
       folderGroup("scene", "场景", g.scenes, sceneCard, emptyScope + "场景") +
       folderGroup("prop", "道具", g.props, propCard, emptyScope + "道具") +
+      folderGroup("previs", "白模", g.previs, previsCard, emptyScope + "白模",
+        '<button type="button" class="acard ws-acard pv-asset-add" data-act="open-previs" title="进入白模预演，为当前片段生成白模"><span class="thumb"><b>+</b></span><span class="name">生成白模</span></button>') +
       folderGroup("material", "素材", g.materials, function () { return ""; }, emptyScope + "素材");
     if (state.view === "stage" && state.tab === "clip") {
       html = '<p class="ws-drag-tip">把角色拖进站位图，或点一下放到最近的空位</p>' + html;
@@ -1491,11 +1535,11 @@
     } else if (m.flash && state.resolution === "1080P") {
       state.resolution = "720P";
     }
-    $("#model-menu").innerHTML = D.models.map(function (x) {
+    $("#model-menu").innerHTML = D.models.filter(function (x) { return !x.previs; }).map(function (x) {
       var tagClass = x.tag === "新" ? " is-new" : (x.draft ? "" : " normal");
       var tag = x.tag ? '<span class="model-tag' + tagClass + '">' + x.tag + "</span>" : "";
       var sub = x.sub || (x.draft ? "480P 低成本预览 · 可升级正片" : "正式视频生成");
-      return '<button class="model-option' + (x.id === state.selectedModel ? " on" : "") + '" type="button" data-model="' + x.id + '">' +
+      return '<button class="model-option' + (x.id === m.id ? " on" : "") + '" type="button" data-model="' + x.id + '">' +
         '<span><span class="model-title">' + x.name + tag + "</span><small>" + sub + "</small></span>" +
         '<span class="cost">' + x.cost + " 积分</span></button>";
     }).join("");
@@ -1528,7 +1572,8 @@
     if (durLabel) durLabel.title = "生成时长（秒，4–" + (m.maxDuration || 30) + "s）";
     $("#gen-btn").innerHTML = state.generating === s.id
       ? "生成中…"
-      : (m.draft ? '生成样片 <span id="gen-cost">' + m.cost + "</span>" : '生成视频 <span id="gen-cost">' + m.cost + "</span>");
+      : (previsRefOf(s) ? '参考白模生成 <span id="gen-cost">' + m.cost + "</span>"
+        : (m.draft ? '生成样片 <span id="gen-cost">' + m.cost + "</span>" : '生成视频 <span id="gen-cost">' + m.cost + "</span>"));
     $("#gen-btn").disabled = !!state.generating || !!state.upgrading;
 
     var sw = $("#stage-switch");
@@ -1712,7 +1757,13 @@
     var s = shot();
     var cited = citedAssets(s);
     var kindName = { char: "角色", scene: "场景", prop: "道具" };
-    row.innerHTML = cited.map(function (item) {
+    var pr = previsRefOf(s);
+    var prWarn = pr && !model().previs && !model().refVideo;
+    var prHtml = pr ? '<div class="ws-ref-item is-previs' + (prWarn ? " is-warn" : "") + '" title="参考视频：' + escAttr(pr.name) + (prWarn ? "（当前模型不支持参考视频）" : "") + '">' +
+      (window.Previs ? Previs.thumbHtml(pr.shot) : "") + "<em>" + (pr.same ? "" : segCode(pr.shot) + " ") + pr.ver.label.replace("白模 ", "白模") + "</em>" +
+      '<span class="ws-ref-actions"><button type="button" class="ws-ref-action is-remove" data-act="remove-previs-ref" title="移除参考视频" aria-label="移除参考视频 ' + escAttr(pr.name) + '"><span aria-hidden="true">×</span></button></span>' +
+      "</div>" : "";
+    row.innerHTML = prHtml + cited.map(function (item) {
       var open = state.replaceTarget && state.replaceTarget.id === item.id;
       return '<div class="ws-ref-item' + (open ? " is-open" : "") + '">' +
         '<img loading="lazy" decoding="async" src="' + item.image + '" alt="">' +
@@ -1721,7 +1772,7 @@
         '<button type="button" class="ws-ref-action is-remove" data-act="remove-ref" data-ref="' + item.id + '" data-kind="' + item.kind + '" title="删除并同步移除提示词引用" aria-label="删除' + item.name + '并同步移除提示词引用"><span aria-hidden="true">×</span></button>' +
         "</span>" +
         "</div>";
-    }).join("") || '<span class="ws-ref-empty">当前片段还没有引用资产</span>';
+    }).join("") || (pr ? "" : '<span class="ws-ref-empty">当前片段还没有引用资产</span>');
     if (!state.replaceTarget) return;
     var current = cited.find(function (item) { return item.id === state.replaceTarget.id; });
     if (!current) { state.replaceTarget = null; return; }
@@ -1763,8 +1814,8 @@
       $("#prompt").innerHTML = promptHtml(s);
       if (state.promptShot === null || state.promptShot.split("|")[0] !== s.id) $("#dur").value = s.duration;
       state.promptShot = promptKey;
-      if (!versionsOf(s.id).some(function (item) { return item.id === state.versionId; })) {
-        state.versionId = versionsOf(s.id).length ? versionsOf(s.id)[0].id : null;
+      if (!videoVersions(s.id).some(function (item) { return item.id === state.versionId; })) {
+        state.versionId = defaultVersion(s.id) ? defaultVersion(s.id).id : null;
       }
     }
     $("#stage-modal").classList.toggle("open", state.view === "stage");
@@ -1830,7 +1881,7 @@
     paintVolumeControls();
     var timeHtml = '<span class="ws-stage-time" id="time-label">' + clock + "</span>";
     if (state.generating === s.id) {
-      $("#stage").innerHTML = '<div class="ws-frame"><div class="stage-loading"><div class="spin"></div><div style="margin-top:8px">' + (m.draft ? "480P 样片生成中" : "片段生成中") + "</div></div>" + timeHtml + "</div>";
+      $("#stage").innerHTML = '<div class="ws-frame"><div class="stage-loading"><div class="spin"></div><div style="margin-top:8px">' + (state.genLabel || (m.draft ? "480P 样片生成中" : "片段生成中")) + "</div></div>" + timeHtml + "</div>";
     } else if (state.upgrading === s.id) {
       $("#stage").innerHTML = '<div class="ws-frame"><div class="stage-loading"><div class="spin"></div><div style="margin-top:8px">正在基于样片生成 ' + finalResolution + " 正片</div></div>" + timeHtml + "</div>";
     } else if (video) {
@@ -1882,7 +1933,7 @@
     state.replaceTarget = null;
     state.view = "prompt";
     var list = versionsOf(shotId);
-    state.versionId = versionId || (list.length ? list[0].id : null);
+    state.versionId = versionId || (defaultVersion(shotId) ? defaultVersion(shotId).id : null);
     if (state.versionId) {
       var ver = list.find(function (item) { return item.id === state.versionId; });
       if (ver) {
@@ -1913,16 +1964,16 @@
     }
 
     var s = shot();
-    var list = versionsOf(s.id);
+    var list = videoVersions(s.id);
     var cards = list.length
       ? list.map(function (ver) {
           var on = ver.id === state.versionId ? " on" : "";
-          var label = ver.kind === "draft" ? "样片" : ver.resolution;
-          return '<button type="button" class="tcard' + on + '" data-act="select-version" data-version="' + ver.id + '" title="' + ver.label + '">' +
+          var label = ver.kind === "draft" ? "样片" : (ver.previsLabel ? "参考" + ver.previsLabel.replace("白模 ", "") : ver.resolution);
+          return '<button type="button" class="tcard' + on + '" data-act="select-version" data-version="' + ver.id + '" title="' + ver.label + (ver.previsLabel ? " · 参考" + ver.previsLabel : "") + '">' +
             '<span class="ws-tl-frame"><img loading="lazy" decoding="async" src="' + ver.image + '" alt=""></span>' +
             (ver.isNew ? '<span class="ws-tl-new">NEW</span>' : "") +
             '<span class="num">' + ver.label + "</span>" +
-            '<span class="state' + (ver.kind === "draft" ? " draft" : "") + '">' + label + "</span>" +
+            '<span class="state' + (ver.kind === "draft" ? " draft" : "") + (ver.previsLabel ? " previs" : "") + '">' + label + "</span>" +
             '<span class="dur">' + mmss(ver.duration || s.duration) + "</span></button>";
         }).join("")
       : '<button type="button" class="tcard on is-empty" data-shot="' + s.id + '" title="尚未生成">' +
@@ -1960,7 +2011,10 @@
     });
   }
 
-  function renderAll() { paintVideoRatio(); renderAssets(); renderEditor(); renderTimeline(); syncEditLink(); }
+  function renderAll() {
+    paintVideoRatio(); renderAssets(); renderEditor(); renderTimeline(); syncEditLink();
+    document.dispatchEvent(new CustomEvent("workspace:render"));
+  }
 
   function openStage(key, turnOn) {
     var s = shot();
@@ -2062,6 +2116,11 @@
     }
     if (t.dataset.asset) {
       var kind = t.dataset.kind;
+      if (kind === "previs") {
+        var pk = t.dataset.asset.split("/");
+        if (window.Previs) Previs.open(pk[0], pk[1]);
+        return;
+      }
       if (state.view === "stage" && kind === "char") { placeAsset(t.dataset.asset, null); return; }
       if (state.view === "stage" && kind === "prop") { ReplicaUI.toast("站位图暂时只摆角色，道具按提示词描述生成"); return; }
       if (state.view === "stage" && kind === "scene") {
@@ -2087,6 +2146,7 @@
       }
       state.modelOpen = false;
       renderToolbar();
+      document.dispatchEvent(new CustomEvent("workspace:render"));
       if (curM.magi || curM.noFrames) {
         ReplicaUI.toast("MAGI-2：仅 1080P · 文生 / 参考生 · 本期不支持首帧 / 首尾帧");
       }
@@ -2125,6 +2185,16 @@
     }
     if (act === "remove-ref") {
       removeShotAsset(t.dataset.ref, t.dataset.kind);
+      return;
+    }
+    if (act === "open-previs") {
+      if (window.Previs) Previs.open(state.shotId);
+      return;
+    }
+    if (act === "remove-previs-ref") {
+      shot().previsRef = null;
+      renderAll();
+      ReplicaUI.toast("已移除参考视频，生成时按普通方式出片");
       return;
     }
     if (act === "pick-replace") {
@@ -2260,7 +2330,10 @@
       ReplicaUI.toast(state.muted || state.volume === 0 ? "已静音" : "音量 " + state.volume + "%");
       return;
     }
-    if (act === "history") ReplicaUI.toast("演示：查看生成历史");
+    if (act === "history") {
+      if (window.Previs) Previs.openHistory();
+      else ReplicaUI.toast("演示：查看生成历史");
+    }
     if (act === "player-tool") ReplicaUI.toast("演示：" + t.title);
     if (act === "match") {
       state.matchAssets = !state.matchAssets;
@@ -2332,6 +2405,14 @@
       if (isNaN(durVal) || durVal < 4 || durVal > maxDur) {
         ReplicaUI.toast("生成时长需在 4–" + maxDur + " 秒之间");
         if (durEl) durEl.focus();
+        return;
+      }
+      if (previsRefOf(shot()) && window.Previs) {
+        if (!generatingModel.refVideo) {
+          ReplicaUI.toast("当前模型不支持参考视频，请切换到 Seedance 2.0 / 2.5，或移除白模引用");
+          return;
+        }
+        Previs.generateFromRef(generatingShot, shot().previsRef, generatingModel, state.resolution);
         return;
       }
       var unboundVoices = (shot().refs || []).map(charById).filter(function (c) { return c && (!c.voiceBind || c.voiceOn === false); });
@@ -2439,8 +2520,43 @@
     e.dataTransfer.setData("text/plain", src.dataset.kind + ":" + src.dataset.asset);
     e.dataTransfer.effectAllowed = "copy";
     dragAsset = { kind: src.dataset.kind, id: src.dataset.asset };
+    if (dragAsset.kind === "previs") document.body.classList.add("is-dragging-previs");
   });
-  document.addEventListener("dragend", function () { dragAsset = null; clearDropTarget(); });
+  document.addEventListener("dragend", function () { dragAsset = null; clearDropTarget(); clearPrevisDrop(); });
+
+  /* 拖入：白模 → 编辑区，作为当前片段的参考视频（每个片段一条） */
+  var editorEl = $(".panel.editor");
+  function clearPrevisDrop() {
+    document.body.classList.remove("is-dragging-previs");
+    editorEl.classList.remove("is-previs-over");
+  }
+  editorEl.addEventListener("dragover", function (e) {
+    if (!dragAsset || dragAsset.kind !== "previs") return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    editorEl.classList.add("is-previs-over");
+  }, true);
+  editorEl.addEventListener("dragleave", function (e) {
+    if (!editorEl.contains(e.relatedTarget)) editorEl.classList.remove("is-previs-over");
+  });
+  editorEl.addEventListener("drop", function (e) {
+    if (!dragAsset || dragAsset.kind !== "previs") return;
+    e.preventDefault();
+    e.stopPropagation();
+    var key = dragAsset.id;
+    dragAsset = null;
+    clearPrevisDrop();
+    setPrevisRef(key);
+  }, true);
+  function setPrevisRef(key) {
+    var s = shot();
+    var replaced = s.previsRef && s.previsRef !== key;
+    s.previsRef = key;
+    renderAll();
+    var pr = previsRefOf(s);
+    if (!pr) return;
+    ReplicaUI.toast((replaced ? "已替换参考视频为 " : "已引用 ") + pr.name + (model().refVideo || model().previs ? "，生成时按白模的站位和运镜出片" : "，当前模型不支持参考视频，请切换到 Seedance 2.0 / 2.5"));
+  }
   var canvasEl = $("#sv-canvas");
   function clearDropTarget() {
     canvasEl.classList.remove("is-drop");
@@ -3235,6 +3351,49 @@
     renderPeoplePicker();
     $("#sv-person-search").focus();
   };
+  window.WorkspaceBridge = {
+    shot: shot,
+    shots: function () { return D.shots; },
+    segCode: segCode,
+    charById: charById,
+    sceneById: sceneById,
+    propById: propById,
+    colorOf: colorOf,
+    sceneInfo: sceneInfo,
+    models: function () { return D.models; },
+    ratio: function () { return $("#ws-ratio-label").textContent.trim(); },
+    model: model,
+    versions: versionsOf,
+    activeVersion: function () { return activeVersion(shot()); },
+    select: function (shotId, versionId) { selectSegment(shotId, versionId); },
+    rerender: function () { renderAll(); },
+    addVersion: function (shotId, video) { return pushVersion(shotId, video); },
+    setPrevisRef: function (key) { setPrevisRef(key); },
+    spend: function (cost) {
+      if (D.credits < cost) { ReplicaUI.toast("积分不足，本次需要 " + cost + " 积分"); return false; }
+      D.credits -= cost;
+      $("#credits").textContent = ReplicaUI.credits();
+      return true;
+    },
+    runJob: function (shotId, opts) {
+      if (state.generating || state.upgrading) { ReplicaUI.toast("上一个片段还在生成，请稍候"); return false; }
+      if (D.credits < opts.cost) { ReplicaUI.toast("积分不足，本次需要 " + opts.cost + " 积分"); return false; }
+      D.credits -= opts.cost;
+      $("#credits").textContent = ReplicaUI.credits();
+      state.generating = shotId;
+      state.genLabel = opts.label;
+      renderAll();
+      setTimeout(function () {
+        var entry = pushVersion(shotId, opts.video);
+        state.generating = null;
+        state.genLabel = null;
+        renderAll();
+        if (opts.done) opts.done(entry);
+      }, opts.delay || 2200);
+      return true;
+    }
+  };
+
   initWorkspaceResizers();
   initAssetsFloat();
   initEpisodeSwitcher();

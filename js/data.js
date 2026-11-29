@@ -224,12 +224,15 @@ window.ReplicaData = {
     { id: "cartoon-3d", name: "3D卡通风格", map: "3D", desc: "圆润卡通、少儿向、高饱和、清晰轮廓", types: ["short", "comic", "comment"], cover: "sc-cartoon", badge: "NEW" }
   ],
   models: [
-    { id: "seedance-2.0", name: "Seedance 2.0", cost: 150 },
+    { id: "seedance-2.0", name: "Seedance 2.0", cost: 150, refVideo: true },
     { id: "seedance-2.5-draft", name: "Seedance 2.5", tag: "样片", cost: 60, draft: true, resolution: "480P" },
     { id: "seedance-2.5-flash", name: "Seedance 2.5 Flash", tag: "新", cost: 120, sub: "更快更省 · 480P / 720P · 最长 30s", flash: true, resolutions: ["480P", "720P"], maxDuration: 30 },
     { id: "magi-2", name: "MAGI-2", tag: "新", cost: 200, sub: "原生带声 · 1080P · 最长 30s", magi: true, resolutions: ["1080P"], maxDuration: 30, noFrames: true },
-    { id: "seedance-2.5", name: "Seedance 2.5", tag: "推荐", cost: 180 },
-    { id: "wan-3", name: "Wan 3.0", cost: 160 }
+    { id: "seedance-2.5", name: "Seedance 2.5", tag: "推荐", cost: 180, refVideo: true },
+    { id: "wan-3", name: "Wan 3.0", cost: 160 },
+    { id: "previs-flash", name: "白模 Flash", previs: "flash", rate: 3, cost: 3, sub: "短剧推荐 · 快速确定站位、走位和运镜", maxDuration: 60 },
+    { id: "previs-pro", name: "白模 Pro", previs: "pro", rate: 5, cost: 5, sub: "复杂场景、精细打磨 · 输出 Blender 工程", maxDuration: 60 },
+    { id: "previs-lite", name: "白模 Lite", previs: "lite", rate: 1, cost: 1, sub: "小空间对话、人物少 · 只输出白模视频", maxDuration: 60 }
   ],
   /* 站位图：点位与默认站位都来自分镜里的「图中空间」「人物站位锚定」解析结果 */
   stageScenes: {
