@@ -4,7 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>影视 · 首页</title>
-  <link rel="stylesheet" href="css/film-home.css?v=202611231219">
+  <link rel="stylesheet" href="css/film-home.css?v=202611291105">
+  <link rel="stylesheet" href="css/image-quality.css?v=202611291105">
 </head>
 <body>
   <div class="trial">
@@ -177,7 +178,38 @@
               <label>场景比例<select><option>16:9</option><option>9:16</option><option>1:1</option></select></label>
             </div>
             <div class="setup-row">
-              <label>生成质量<select><option>2K</option><option>1080P</option><option>4K</option></select></label>
+              <div class="image-quality" id="imageQuality">
+                <span class="iq-title">生图质量</span>
+                <button type="button" class="iq-trigger" id="imageQualityTrigger" aria-expanded="false">
+                  <span id="imageQualityName">角色 1K · 场景 1K · 道具 1K</span><i>⌄</i>
+                </button>
+                <div class="iq-panel" id="imageQualityPanel" hidden>
+                  <div class="iq-row" data-asset="character">
+                    <div class="iq-name"><b>角色</b><small>主形象、子形象 · 不提供 4K</small></div>
+                    <div class="iq-opts two">
+                      <button type="button" class="on" data-res="1K"><i>推荐</i><b>1K</b><small>5 积分/张</small></button>
+                      <button type="button" data-res="2K"><b>2K</b><small>10 积分/张</small></button>
+                    </div>
+                  </div>
+                  <div class="iq-row" data-asset="scene">
+                    <div class="iq-name"><b>场景</b><small>场景图</small></div>
+                    <div class="iq-opts">
+                      <button type="button" class="on" data-res="1K"><i>推荐</i><b>1K</b><small>5 积分/张</small></button>
+                      <button type="button" data-res="2K"><b>2K</b><small>10 积分/张</small></button>
+                      <button type="button" data-res="4K"><b>4K</b><small>17 积分/张</small></button>
+                    </div>
+                  </div>
+                  <div class="iq-row" data-asset="prop">
+                    <div class="iq-name"><b>道具</b><small>道具图</small></div>
+                    <div class="iq-opts">
+                      <button type="button" class="on" data-res="1K"><i>推荐</i><b>1K</b><small>5 积分/张</small></button>
+                      <button type="button" data-res="2K"><b>2K</b><small>10 积分/张</small></button>
+                      <button type="button" data-res="4K"><b>4K</b><small>17 积分/张</small></button>
+                    </div>
+                  </div>
+                  <p class="iq-tip">积分以后台计费配置为准</p>
+                </div>
+              </div>
               <label>视频分辨率<select><option>480P</option><option>720P</option><option>1080P</option></select></label>
             </div>
           </div>
@@ -245,6 +277,6 @@
       <button class="primary" id="customStyleSave">保存</button>
     </div>
   </dialog>
-  <script src="js/film-home.js?v=202611231219"></script>
+  <script src="js/film-home.js?v=202611291105"></script>
 </body>
 </html>

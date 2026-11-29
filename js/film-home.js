@@ -257,6 +257,39 @@ $("#resolutionGrid").addEventListener("click", (event) => {
   $("#costText").textContent = tierCosts[button.dataset.tier];
 });
 
+// 生图质量：角色 / 场景 / 道具 各自选择 1K / 2K / 4K（角色不提供 4K，子形象模型不支持）
+const imageQuality = { character: "1K", scene: "1K", prop: "1K" };
+const imageQualityLabels = { character: "角色", scene: "场景", prop: "道具" };
+function renderImageQuality() {
+  $$("#imageQualityPanel .iq-row").forEach((row) => {
+    const key = row.dataset.asset;
+    $$("[data-res]", row).forEach((button) => {
+      button.classList.toggle("on", button.dataset.res === imageQuality[key]);
+    });
+  });
+  $("#imageQualityName").textContent = Object.keys(imageQualityLabels)
+    .map((key) => `${imageQualityLabels[key]} ${imageQuality[key]}`)
+    .join(" · ");
+}
+function setImageQualityOpen(open) {
+  $("#imageQualityPanel").hidden = !open;
+  $("#imageQuality").classList.toggle("open", open);
+  $("#imageQualityTrigger").setAttribute("aria-expanded", String(open));
+}
+$("#imageQualityTrigger").addEventListener("click", () => {
+  setImageQualityOpen($("#imageQualityPanel").hidden);
+});
+$("#imageQualityPanel").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-res]");
+  if (!button || button.disabled) return;
+  imageQuality[button.closest(".iq-row").dataset.asset] = button.dataset.res;
+  renderImageQuality();
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#imageQuality")) setImageQualityOpen(false);
+});
+renderImageQuality();
+
 $("#setupProject").addEventListener("change", function () {
   $("#setupConfirm").classList.toggle("ready", Boolean(this.value));
 });
@@ -272,6 +305,7 @@ $("#setupConfirm").addEventListener("click", () => {
     customStyle: savedCustomStyles.find((style) => style.name === selectedStyles[styleKey()]) || null,
     ratio: $("#setupRatio").value,
     tier: $("#resolutionGrid .on").dataset.tier,
+    imageQuality: { ...imageQuality },
     auto: $("#oneClickSwitch").classList.contains("on")
   };
   if (!settings.style) return toast("请先选择风格");

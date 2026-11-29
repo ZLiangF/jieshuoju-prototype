@@ -1,0 +1,24 @@
+/* 生图质量：角色 / 场景 / 道具 分别选择分辨率（影视首页创作设置） */
+.image-quality{position:relative;display:grid;gap:6px;margin-bottom:12px;color:#96919d;font-size:11px}
+.image-quality.open{z-index:30}
+.iq-title{font-size:11px}
+.iq-trigger{height:34px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid #35323d;border-radius:6px;background:#232127;color:#dedbe2;font-size:11px;text-align:left;cursor:pointer}
+.iq-trigger span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.iq-trigger i{flex:none;color:#8e8994;font-style:normal;transition:transform .2s}
+.image-quality.open .iq-trigger{border-color:#8551d6}
+.image-quality.open .iq-trigger i{transform:rotate(180deg)}
+.iq-panel{position:absolute;z-index:30;top:calc(100% + 6px);left:0;width:400px;padding:12px;display:grid;gap:10px;border:1px solid #3d3949;border-radius:8px;background:#1d1b22;box-shadow:0 14px 30px rgba(0,0,0,.45)}
+.iq-panel[hidden]{display:none}
+.iq-row{display:grid;grid-template-columns:118px 1fr;align-items:center;gap:10px}
+.iq-name b{display:block;color:#e6e2ea;font-size:12px;font-weight:600}
+.iq-name small{display:block;margin-top:3px;color:#7d7883;font-size:9px;line-height:1.4}
+.iq-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.iq-opts.two{grid-template-columns:repeat(2,1fr)}
+.iq-opts button{position:relative;height:52px;padding:6px 8px;border:1px solid #403c49;border-radius:7px;display:grid;align-content:center;gap:3px;text-align:left;background:#211f26;color:#dedbe2;cursor:pointer}
+.iq-opts button:hover{border-color:#5a5366}
+.iq-opts button.on{border-color:#9355e9;background:linear-gradient(135deg,#292334,#2f2045)}
+.iq-opts b{font-size:11px;font-weight:600}
+.iq-opts small{color:#827c88;font-size:9px}
+.iq-opts button.on small{color:#aa70ff}
+.iq-opts i{position:absolute;right:5px;top:5px;padding:1px 5px;border-radius:7px;color:#fff;background:#a458ef;font-size:8px;font-style:normal}
+.iq-tip{margin:0;padding-top:8px;border-top:1px solid #2e2b36;color:#7d7883;font-size:9px}
