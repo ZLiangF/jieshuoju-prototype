@@ -384,26 +384,6 @@
   outline: 2px solid #ffb4b6;
   outline-offset: 2px;
 }
-.look-card-voice {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  z-index: 3;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: rgba(124,92,255,.92);
-  box-shadow: 0 2px 8px rgba(0,0,0,.3);
-}
-.look-card-voice svg {
-  width: 11px;
-  height: 11px;
-  display: block;
-}
-.look-library-card:hover .look-card-voice { opacity: 0; }
 .mind-meta {
   min-width: 0;
   max-width: 100%;

@@ -1486,7 +1486,9 @@
     var s = shot();
     var m = model();
     var st = stageOf(s);
-    if (m.flash && state.resolution === "1080P") {
+    if (m.magi && state.resolution !== "1080P") {
+      state.resolution = "1080P";
+    } else if (m.flash && state.resolution === "1080P") {
       state.resolution = "720P";
     }
     $("#model-menu").innerHTML = D.models.map(function (x) {
@@ -1503,7 +1505,10 @@
     $("#resolution-name").textContent = state.resolution;
     $$("#resolution-menu button").forEach(function (b) {
       var r = b.dataset.resolution;
-      if (m.flash) {
+      if (m.magi) {
+        b.style.display = r === "1080P" ? "" : "none";
+        b.disabled = r !== "1080P";
+      } else if (m.flash) {
         b.style.display = r === "1080P" ? "none" : "";
         b.disabled = r === "1080P";
       } else if (m.draft) {
@@ -1515,8 +1520,12 @@
       }
       b.classList.toggle("on", r === state.resolution);
     });
-    $("#resolution-btn").title = m.draft ? "样片模式固定生成 480P" : (m.flash ? "Flash 支持 480P / 720P" : "选择生成分辨率");
+    $("#resolution-btn").title = m.draft
+      ? "样片模式固定生成 480P"
+      : (m.magi ? "MAGI-2 仅支持 1080P" : (m.flash ? "Flash 支持 480P / 720P" : "选择生成分辨率"));
     $("#draft-hint").classList.toggle("show", !!m.draft);
+    var durLabel = $("#dur") && $("#dur").closest("label");
+    if (durLabel) durLabel.title = "生成时长（秒，4–" + (m.maxDuration || 30) + "s）";
     $("#gen-btn").innerHTML = state.generating === s.id
       ? "生成中…"
       : (m.draft ? '生成样片 <span id="gen-cost">' + m.cost + "</span>" : '生成视频 <span id="gen-cost">' + m.cost + "</span>");
@@ -2069,6 +2078,8 @@
       var curM = model();
       if (curM.draft) {
         state.resolution = "480P";
+      } else if (curM.magi) {
+        state.resolution = "1080P";
       } else if (curM.flash) {
         if (state.resolution === "1080P" || !state.resolution) state.resolution = "720P";
       } else {
@@ -2076,6 +2087,9 @@
       }
       state.modelOpen = false;
       renderToolbar();
+      if (curM.magi || curM.noFrames) {
+        ReplicaUI.toast("MAGI-2：仅 1080P · 文生 / 参考生 · 本期不支持首帧 / 首尾帧");
+      }
       return;
     }
     if (t.dataset.resolution) {
