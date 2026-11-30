@@ -1,25 +1,42 @@
-/* 资产重新解析：按单集 / 多集 / 全剧，重新识别角色（含服装形象）、场景、道具。
- * 解析结果先进入变更确认，逐项采纳后才写入资产库；不自动删除资产，不覆盖已生成的图片和音色，手动新增的资产不参与比对。
+/* 资产重新解析（单集 · 多版本）：每次重新解析一集生成一个新版本，所有版本都保留。
+ * 用户选择任意版本与当前使用版本对比，整批替换；替换后仍可切回其他版本（含初始解析）。
+ * 不删除资产，不覆盖已生成的图片和音色，已有资产名称和 ID 不变，手动新增的资产不参与；之前没有的资产标记 NEW。
+ * 空集：自动重试 3 次仍未解析出资产的集，在集数筛选和资产列表中提示，可直接重新解析本集。
  */
 (function () {
   var KINDS = { char: "角色", scene: "场景", prop: "道具" };
-  var CHANGE = {
-    add: { tag: "新增", cls: "add" },
-    look: { tag: "新增形象", cls: "add" },
-    dup: { tag: "可能重复", cls: "dup" },
-    change: { tag: "有变化", cls: "change" },
-    gone: { tag: "不再出现", cls: "gone" }
-  };
   var STEPS = ["读取剧本", "识别角色与服装形象", "识别场景", "识别道具", "与现有资产比对"];
-  var TOTAL_EPS = Math.max.apply(null, [].concat.apply([], D.characters.concat(D.scenes, D.props).map(function (a) { return a.eps || [1]; })));
-
-  var cfg = { scope: "eps", eps: [], types: { char: true, scene: true, prop: true }, note: "" };
-  var run = null;
-  var seq = 0;
-  var STORE = "replica.reparse.v1";
+  var COST = 20;
+  var STORE = "replica.reparse.v3";
   var DUR = 3200;
 
+  if (!D.episodes.some(function (ep) { return ep.no === 16; })) {
+    D.episodes.push({ id: "ep16", no: 16, title: "第16集：萧铭回乡祭母", roles: 0, scenes: 0, props: 0, shots: 0, status: "parse" });
+  }
+  var emptyFlags = { 16: true };
+  var vstate = { eps: {}, unseen: null };
+
+  var cfg = { ep: 1 };
+  var run = null;
+  var view = { ep: 0, sel: 0, tab: "char" };
+  var seq = Date.now() % 100000;
+
   function $(id) { return document.getElementById(id); }
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+  }
+  function loadJson(key, fallback) {
+    try {
+      var raw = sessionStorage.getItem(key);
+      if (raw) return JSON.parse(raw);
+    } catch (e) {}
+    return fallback;
+  }
+  function saveJson(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch (e) {} }
+  function listOf(type) { return type === "char" ? D.characters : type === "scene" ? D.scenes : D.props; }
+  function parsed(type) { return listOf(type).filter(function (a) { return a.source !== "manual"; }); }
+  function byName(list, name) { return list.find(function (a) { return a.name === name; }); }
+  function inEp(a, ep) { return (a.eps || []).indexOf(ep) > -1; }
   function findById(id) {
     if (!id) return null;
     var lists = [D.characters, D.scenes, D.props];
@@ -28,195 +45,261 @@
     }
     return null;
   }
-  function stillExists(item) {
-    if (!item) return false;
-    return D.characters.indexOf(item) > -1 || D.scenes.indexOf(item) > -1 || D.props.indexOf(item) > -1;
-  }
-  function esc(v) {
-    return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
-  }
-  function allEps() { var list = []; for (var i = 1; i <= TOTAL_EPS; i++) list.push(i); return list; }
-  function scopeEps() { return cfg.scope === "all" ? allEps() : cfg.eps.slice(); }
-  function scopeText(eps) {
-    if (eps.length === TOTAL_EPS) return "全剧 " + TOTAL_EPS + " 集";
-    if (eps.length <= 4) return eps.map(function (n) { return "第" + n + "集"; }).join("、");
-    return "已选 " + eps.length + " 集";
-  }
-  function typeText(types) {
-    return Object.keys(KINDS).filter(function (k) { return types[k]; }).map(function (k) { return KINDS[k]; }).join("、");
-  }
-  function hits(eps, scope) { return (eps || []).some(function (n) { return scope.indexOf(n) > -1; }); }
-  function byName(list, name) { return list.find(function (a) { return a.name === name; }); }
-  function listOf(type) { return type === "char" ? D.characters : type === "scene" ? D.scenes : D.props; }
-  function parsed(type) { return listOf(type).filter(function (a) { return a.source !== "manual"; }); }
-  function epsLabel(eps) { return eps.length === TOTAL_EPS ? "全剧" : "第" + eps.join("、") + "集"; }
-  function refCount(item) { return item.id.length % 3; }
+  function refCount(id) { return String(id || "").length % 3; }
+  function allEps() { return D.episodes.map(function (ep) { return ep.no; }); }
+  function clock() { var d = new Date(); return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); }
+  function lookEps(look) { return String(look.eps || "").split(/[,，]/).map(Number).filter(Boolean); }
 
-  /* ---------- 模拟解析结果：与现有资产比对后的变更 ---------- */
+  /* ---------- 空集 ---------- */
 
-  function buildChanges(scope, types) {
-    var out = [];
-    var first = scope[0];
-    function push(c) { c.key = "c" + (++seq); c.on = c.on !== false; out.push(c); }
+  function isEmptyEp(n) {
+    if (!emptyFlags[n]) return false;
+    return ![D.characters, D.scenes, D.props].some(function (list) { return list.some(function (a) { return inEp(a, n); }); });
+  }
+  function emptyEps() { return allEps().filter(isEmptyEp); }
+  function epsLabel(list) { return list.map(function (n) { return "第" + n + "集"; }).join("、"); }
 
-    if (types.char) {
-      if (!byName(D.characters, "贺家保镖")) {
-        push({ type: "char", kind: "add", name: "贺家保镖", meta: "群演 · " + epsLabel(scope.slice(0, 2)), detail: ["贺芷身边的保镖，黑色西装、耳麦，沉默寡言"], data: { role: "群演", desc: "贺芷身边的保镖，黑色西装、耳麦，沉默寡言", eps: scope.slice(0, 2) } });
-      }
-      var xm = D.characters[0];
-      if (xm && !byName(xm.looksList || [], "萧铭-白色运动外套")) {
-        push({ type: "char", kind: "look", name: "萧铭-白色运动外套", target: xm, image: xm.image, meta: "萧铭的服装形象 · 第" + first + "集", detail: ["剧本：「萧铭换上白色运动外套出门」"], data: { eps: [first] } });
-      }
-      var hz = byName(D.characters, "贺芷");
-      if (hz && hits(hz.eps, scope)) {
-        push({ type: "char", kind: "dup", name: "贺总", target: hz, image: hz.image, meta: "新识别 · 第" + first + "集", detail: ["名称与「贺芷」不同，但描述高度相似（贺家掌权人、黑色套装）"], choice: "merge" });
-      }
-      var changed = parsed("char").filter(function (c) { return c.desc && hits(c.eps, scope) && c !== xm && c !== hz; })[0];
-      if (changed) {
-        push({ type: "char", kind: "change", name: changed.name, target: changed, image: changed.image, meta: "描述更新", detail: ["原：" + changed.desc, "新：" + changed.desc + "；本集情绪崩溃，妆容凌乱"], data: { desc: changed.desc + "；本集情绪崩溃，妆容凌乱" }, baseDesc: changed.desc });
-      }
-      var gone = parsed("char").filter(function (c) { return c.role !== "主角" && hits(c.eps, scope) && c !== changed; }).slice(-1)[0];
-      if (gone) {
-        var refs = refCount(gone) + 1;
-        push({ type: "char", kind: "gone", name: gone.name, target: gone, image: gone.image, meta: epsLabel(scope.filter(function (n) { return gone.eps.indexOf(n) > -1; })) + "剧本里不再出现", detail: ["仍被 " + refs + " 个分镜引用，建议保留"], on: false, refs: refs });
-      }
+  var WARN_ICON = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 1.8 12.6 11.6H1.4Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M7 5.4v3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="7" cy="10" r=".65" fill="currentColor"/></svg>';
+  var LAYER_ICON = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 1.8 12.4 4.6 7 7.4 1.6 4.6Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="m1.6 7.2 5.4 2.8 5.4-2.8M1.6 9.6 7 12.4l5.4-2.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+
+  function emptyPanelHtml(n) {
+    return '<div class="rp-empty-ep">' +
+      '<span class="rp-empty-ep-icon">' + WARN_ICON + "</span>" +
+      "<h3>第" + n + "集未解析出资产</h3>" +
+      "<p>已自动重试 3 次仍未识别到角色、场景或道具。<br>可以检查本集剧本内容后重新解析，或手动添加资产。</p>" +
+      '<div class="rp-empty-ep-acts"><button type="button" class="btn purple" data-rp="reparse-ep" data-v="' + n + '">重新解析本集</button>' +
+      '<button type="button" class="btn" data-rp="upload">上传资产</button></div></div>';
+  }
+  function barEl(id, cls) {
+    var el = $(id);
+    if (!el) {
+      el = document.createElement("div");
+      el.id = id;
+      el.className = cls;
+      $("grid").parentNode.insertBefore(el, $("grid"));
     }
-    if (types.scene) {
-      if (!byName(D.scenes, "贺家书房")) {
-        push({ type: "scene", kind: "add", name: "贺家书房", meta: "夜 · 内 · 第" + first + "集", detail: ["红木书桌、落地书架，台灯昏黄"], data: { desc: "夜 · 内", eps: [first] } });
-      }
-      var inScene = parsed("scene").filter(function (s) { return hits(s.eps, scope); });
-      if (inScene[0]) {
-        var s0 = inScene[0];
-        var nd = s0.desc && s0.desc.indexOf("日") === 0 ? s0.desc.replace("日", "夜") : "夜 · 内";
-        push({ type: "scene", kind: "change", name: s0.name, target: s0, image: s0.image, meta: "时间与光线更新", detail: ["原：" + (s0.desc || "—"), "新：" + nd + "（剧本改为夜戏）"], data: { desc: nd }, baseDesc: s0.desc || "" });
-      }
-      if (inScene[1]) {
-        push({ type: "scene", kind: "gone", name: inScene[1].name, target: inScene[1], image: inScene[1].image, meta: epsLabel(scope.filter(function (n) { return inScene[1].eps.indexOf(n) > -1; })) + "剧本里不再出现", detail: ["没有分镜引用，可以移出所选集"], refs: 0 });
-      }
+    return el;
+  }
+  function paintNotices() {
+    if (!$("grid")) return;
+    var note = barEl("rp-empty-notice", "rp-empty-notice");
+    var list = emptyEps();
+    if (episodeFilterNumbers.length) list = list.filter(function (n) { return episodeFilterNumbers.indexOf(n) > -1; });
+    var single = episodeFilterNumbers.length === 1 && list.length === 1;
+    note.hidden = !list.length || single;
+    if (!note.hidden) {
+      note.innerHTML = WARN_ICON + "<span>" + epsLabel(list) + "未解析出资产（已自动重试 3 次）</span>" +
+        list.map(function (n) { return '<button type="button" data-rp="reparse-ep" data-v="' + n + '">重新解析第' + n + "集</button>"; }).join("");
     }
-    if (types.prop) {
-      if (!byName(D.props, "银色手镯")) {
-        push({ type: "prop", kind: "add", name: "银色手镯", meta: "第" + first + "集", detail: ["萧母遗物，细链银镯"], data: { eps: [first] } });
-      }
-      var papers = byName(D.props, "离婚协议");
-      if (papers && !byName(D.props, "离婚协议书")) {
-        push({ type: "prop", kind: "dup", name: "离婚协议书", target: papers, image: papers.image, meta: "新识别 · 第" + first + "集", detail: ["与已有道具「离婚协议」名称相近"], choice: "merge" });
-      }
-      var inProp = parsed("prop").filter(function (p) { return hits(p.eps, scope) && p !== papers; });
-      if (inProp[0]) {
-        push({ type: "prop", kind: "gone", name: inProp[0].name, target: inProp[0], image: inProp[0].image, meta: epsLabel(scope.filter(function (n) { return inProp[0].eps.indexOf(n) > -1; })) + "剧本里不再出现", detail: ["没有分镜引用，可以移出所选集"], refs: 0 });
-      }
+    var bar = barEl("rp-version-bar", "rp-version-bar");
+    var ep = episodeFilterNumbers.length === 1 ? episodeFilterNumbers[0] : 0;
+    var vs = ep && versionsOf(ep);
+    bar.hidden = !(vs && vs.list.length > 1);
+    if (!bar.hidden) {
+      bar.innerHTML = LAYER_ICON + "<span>第" + ep + "集当前使用 <b>" + verName(vs, vs.using) + "</b>，共 " + vs.list.length + " 个解析版本</span>" +
+        '<button type="button" data-rp="versions" data-v="' + ep + '">版本记录</button>';
     }
-    return out;
+    if (single && !String(query || "").trim() && $("grid").querySelector(".asset-none")) $("grid").innerHTML = emptyPanelHtml(list[0]);
   }
 
-  function unchangedCount(scope, types, changes) {
-    var touched = {};
-    changes.forEach(function (c) { if (c.target) touched[c.target.id] = true; });
-    var n = 0;
-    Object.keys(KINDS).forEach(function (k) {
-      if (!types[k]) return;
-      parsed(k).forEach(function (a) { if (hits(a.eps, scope) && !touched[a.id]) n += 1; });
-    });
-    return n;
-  }
-
-  /* ---------- 写入资产库 ---------- */
-
-  function epsString(eps) { return eps.join(","); }
-
-  function syncConflicts() {
-    if (!run || !run.changes) return;
-    run.changes.forEach(function (c) {
-      if (c.kind === "change" && c.target && typeof c.baseDesc === "string" && c.target.desc !== c.baseDesc) {
-        markConflict(c, "你已在待确认期间修改了该资产描述，默认不采纳，以你的修改为准");
-      }
-      if (c.target && !stillExists(c.target)) {
-        c.deleted = true;
-        c.on = false;
-        c.target = null;
-      }
-    });
-  }
-  function markConflict(c, reason) {
-    if (c.conflict) return;
-    c.conflict = true;
-    c.on = false;
-    if (c.detail.indexOf(reason) < 0) c.detail = c.detail.concat([reason]);
-  }
-  function assetTouched(item) {
-    if (!run || run.status !== "ready" || !item) return;
-    var hit = false;
-    run.changes.forEach(function (c) {
-      if (c.kind !== "change" || c.target !== item) return;
-      markConflict(c, "你已在待确认期间修改了该资产，默认不采纳，以你的修改为准");
-      hit = true;
-    });
-    if (!hit) return;
-    persist();
-    if ($("rp-review") && !$("rp-review").hidden) paintReview();
-    else ReplicaUI.toast("「" + item.name + "」的解析变更已标为冲突，默认不采纳");
-  }
-  function assetsDeleted(ids) {
-    if (!run || !run.changes || !ids || !ids.length) return;
-    var hit = false;
-    run.changes.forEach(function (c) {
-      var tid = c.target ? c.target.id : c.targetId;
-      if (!tid || ids.indexOf(tid) < 0) return;
-      c.deleted = true;
-      c.on = false;
-      c.target = null;
-      hit = true;
-    });
-    if (!hit) return;
-    persist();
-    if ($("rp-review") && !$("rp-review").hidden) paintReview();
-  }
-  function serializeChange(c) {
-    return {
-      key: c.key, type: c.type, kind: c.kind, name: c.name, meta: c.meta, detail: c.detail.slice(),
-      on: c.on, refs: c.refs, choice: c.choice, conflict: !!c.conflict, deleted: !!c.deleted,
-      image: c.image || "", data: c.data || null, baseDesc: c.baseDesc,
-      targetId: c.target ? c.target.id : c.targetId || null
+  if (typeof render === "function") {
+    var _render = render;
+    render = function () {
+      _render.apply(this, arguments);
+      paintNotices();
     };
   }
-  function hydrateChange(raw) {
-    var c = Object.assign({}, raw);
-    c.detail = (raw.detail || []).slice();
-    c.target = findById(raw.targetId);
-    if (raw.targetId && !c.target) { c.deleted = true; c.on = false; }
-    return c;
+  if (typeof paintEpisodeFilter === "function") {
+    var _paintEpisodeFilter = paintEpisodeFilter;
+    paintEpisodeFilter = function () {
+      _paintEpisodeFilter.apply(this, arguments);
+      document.querySelectorAll("#episode-filter-menu [data-episode-no]").forEach(function (b) {
+        if (!isEmptyEp(Number(b.dataset.episodeNo))) return;
+        b.classList.add("rp-ep-empty");
+        b.title = "本集未解析出资产";
+        b.insertAdjacentHTML("beforeend", '<i class="rp-ep-warn">' + WARN_ICON + "</i>");
+      });
+    };
   }
-  function persist() {
-    try {
-      if (!run) { sessionStorage.removeItem(STORE); return; }
-      sessionStorage.setItem(STORE, JSON.stringify({
-        status: run.status,
-        progress: run.progress,
-        scope: run.scope,
-        types: run.types,
-        scopeLabel: run.scopeLabel,
-        typeLabel: run.typeLabel,
-        unchanged: run.unchanged,
-        view: run.view,
-        startedAt: run.startedAt,
-        duration: run.duration || DUR,
-        note: cfg.note,
-        changes: (run.changes || []).map(serializeChange)
-      }));
-    } catch (e) {}
+
+  /* ---------- 版本 ---------- */
+
+  function versionsOf(ep) { return vstate.eps[ep] || null; }
+  function verOf(vs, no) { return vs.list.find(function (v) { return v.no === no; }); }
+  function verName(vs, no) { var v = verOf(vs, no); return v ? "V" + v.no + (v.no === 1 ? " 初始解析" : "") : ""; }
+  function keyOf(e) { return e.type + (e.look ? ":look:" : ":") + e.name; }
+
+  function snapshot(ep) {
+    var out = [];
+    Object.keys(KINDS).forEach(function (type) {
+      parsed(type).forEach(function (a) {
+        if (inEp(a, ep)) out.push({ type: type, name: a.name, id: a.id, image: a.image || "" });
+      });
+    });
+    D.characters.forEach(function (c) {
+      (c.looksList || []).forEach(function (look) {
+        if (look.reparse === "new" && lookEps(look).indexOf(ep) > -1) out.push({ type: "char", look: true, name: look.name, id: look.id, parentId: c.id, image: "" });
+      });
+    });
+    return out;
   }
-  function clearPersist() { try { sessionStorage.removeItem(STORE); } catch (e) {} }
+  function ensureVersions(ep) {
+    if (!vstate.eps[ep]) {
+      vstate.eps[ep] = { using: 1, list: [{ no: 1, at: "创建项目时", entries: snapshot(ep) }] };
+    }
+    return vstate.eps[ep];
+  }
+
+  /* 模拟解析：每次结果略有不同，用来演示多个版本之间的差异 */
+  var POOLS = [
+    [{ type: "char", name: "贺家保镖", role: "群演", desc: "贺芷身边的保镖，黑色西装、耳麦，沉默寡言" }, { type: "scene", name: "贺家书房", desc: "夜 · 内" }, { type: "prop", name: "银色手镯", desc: "萧母遗物，细链银镯" }, { look: true }],
+    [{ type: "char", name: "贺家司机", role: "群演", desc: "贺家专职司机，寡言，常在车旁等候" }, { type: "scene", name: "贺家书房", desc: "夜 · 内" }, { type: "prop", name: "录音笔", desc: "萧铭暗中录下谈话用的黑色录音笔" }],
+    [{ type: "char", name: "贺家保镖", role: "群演", desc: "贺芷身边的保镖，黑色西装、耳麦，沉默寡言" }, { type: "char", name: "贺家司机", role: "群演", desc: "贺家专职司机，寡言，常在车旁等候" }, { type: "prop", name: "银色手镯", desc: "萧母遗物，细链银镯" }, { look: true }]
+  ];
+  var EMPTY_POOLS = [
+    [{ type: "char", name: "萧铭" }, { type: "char", name: "贺芷" }, { type: "char", name: "萧母", role: "配角", desc: "萧铭已故的母亲，回忆中出现，朴素慈祥" }, { type: "scene", name: "萧家老宅", desc: "日 · 外" }, { type: "prop", name: "银色手镯", desc: "萧母遗物，细链银镯" }],
+    [{ type: "char", name: "萧铭" }, { type: "char", name: "萧母", role: "配角", desc: "萧铭已故的母亲，回忆中出现，朴素慈祥" }, { type: "scene", name: "萧家老宅", desc: "日 · 外" }, { type: "scene", name: "墓地" }]
+  ];
+
+  function buildVersion(ep, no) {
+    var base = snapshot(ep);
+    var empty = !base.length;
+    var pool = (empty ? EMPTY_POOLS : POOLS)[(no - 2) % (empty ? EMPTY_POOLS.length : POOLS.length)];
+    var entries = [];
+    Object.keys(KINDS).forEach(function (type) {
+      var cur = base.filter(function (e) { return e.type === type && !e.look; });
+      var drop = null;
+      if (cur.length > 1) {
+        var cands = cur.filter(function (e) { var a = findById(e.id); return !(a && a.role === "主角"); });
+        drop = cands.length ? cands[(no + cands.length - 2) % cands.length] : null;
+      }
+      cur.forEach(function (e) { if (e !== drop) entries.push(Object.assign({}, e)); });
+    });
+    pool.forEach(function (p) {
+      if (p.look) {
+        var xm = byName(D.characters, "萧铭");
+        if (!xm || !inEp(xm, ep)) return;
+        var old = byName(xm.looksList || [], "萧铭-白色运动外套");
+        entries.push({ type: "char", look: true, name: "萧铭-白色运动外套", id: old ? old.id : null, parentId: xm.id, data: { prompt: "萧铭换上白色运动外套出门" } });
+        return;
+      }
+      if (entries.some(function (e) { return keyOf(e) === keyOf(p); })) return;
+      var hit = byName(listOf(p.type), p.name);
+      if (hit && hit.source === "manual") return;
+      entries.push({ type: p.type, name: p.name, id: hit ? hit.id : null, image: hit ? hit.image || "" : "", data: { role: p.role, desc: p.desc || "" } });
+    });
+    return { no: no, at: clock(), entries: entries };
+  }
+
+  function diff(curEntries, verEntries) {
+    var curKeys = {};
+    var verKeys = {};
+    curEntries.forEach(function (e) { curKeys[keyOf(e)] = true; });
+    verEntries.forEach(function (e) { verKeys[keyOf(e)] = true; });
+    var res = { cur: [], next: [], add: 0, keep: 0, out: 0 };
+    curEntries.forEach(function (e) {
+      var stay = !!verKeys[keyOf(e)];
+      res.cur.push({ e: e, state: stay ? "keep" : "out" });
+      if (!stay) res.out += 1;
+    });
+    verEntries.forEach(function (e) {
+      var state;
+      if (curKeys[keyOf(e)]) state = "keep";
+      else if (e.id && (findById(e.id) || e.look)) state = "join";
+      else if (!e.look && byName(parsed(e.type), e.name)) state = "join";
+      else state = "new";
+      if (e.id && !e.look && !findById(e.id)) state = "deleted";
+      res.next.push({ e: e, state: state });
+      if (state === "keep" || state === "join") res.keep += 1;
+      else if (state === "new") res.add += 1;
+    });
+    return res;
+  }
+
+  /* ---------- 切换版本（整批替换） ---------- */
+
+  function applyVersion(ep, no) {
+    var vs = versionsOf(ep);
+    var ver = verOf(vs, no);
+    var target = {};
+    var created = 0;
+    var moved = 0;
+    var skipped = 0;
+    ver.entries.forEach(function (e) {
+      target[keyOf(e)] = true;
+      if (e.look) {
+        var parent = findById(e.parentId);
+        if (!parent) { skipped += 1; return; }
+        var look = byName(parent.looksList || [], e.name);
+        if (!look) {
+          look = { id: "rp-" + (++seq), parentId: (parent.looksList[0] || {}).id, name: e.name, eps: String(ep), image: "", prompt: e.data && e.data.prompt || "", reparse: "new" };
+          parent.looksList.push(look);
+          parent.looks = (parent.looks || 0) + 1;
+          created += 1;
+        } else if (lookEps(look).indexOf(ep) < 0) {
+          look.eps = lookEps(look).concat(ep).sort(function (a, b) { return a - b; }).join(",");
+        }
+        e.id = look.id;
+        return;
+      }
+      var item = findById(e.id) || (!e.id ? byName(parsed(e.type), e.name) : null);
+      if (e.id && !item) { skipped += 1; return; }
+      if (!item) {
+        item = { id: "rp-" + (++seq), name: e.name, desc: e.data && e.data.desc || "", status: "pending", eps: [ep], image: "", reparse: "new" };
+        if (e.type === "char") {
+          item.role = e.data && e.data.role || "配角";
+          item.looks = 1;
+          item.looksList = [{ id: "main", name: e.name + "-默认形象", eps: String(ep), image: "", prompt: item.desc }];
+        }
+        listOf(e.type).push(item);
+        created += 1;
+      } else if (!inEp(item, ep)) {
+        item.eps.push(ep);
+        item.eps.sort(function (a, b) { return a - b; });
+        if (item.reparse === "gone") delete item.reparse;
+      }
+      e.id = item.id;
+    });
+    snapshot(ep).forEach(function (e) {
+      if (target[keyOf(e)]) return;
+      moved += 1;
+      if (e.look) {
+        var parent = findById(e.parentId);
+        var look = parent && byName(parent.looksList || [], e.name);
+        if (look) look.eps = lookEps(look).filter(function (n) { return n !== ep; }).join(",");
+        return;
+      }
+      var item = findById(e.id);
+      item.eps = item.eps.filter(function (n) { return n !== ep; });
+      if (!item.eps.length) item.reparse = "gone";
+    });
+    vs.using = no;
+    if (ver.entries.length) delete emptyFlags[ep];
+    closeVersions();
+    paintEntry();
+    paintEpisodeFilter();
+    render();
+    if (typeof syncGenButton === "function") syncGenButton();
+    if (typeof renderReadyBanner === "function") renderReadyBanner();
+    var msg = "第" + ep + "集已切换到 " + verName(vs, no) + (created ? "，新增 " + created + " 项待生成" : "") + (moved ? "，" + moved + " 项移出本集" : "");
+    if (skipped) msg += "，跳过 " + skipped + " 项已删除资产";
+    ReplicaUI.toast(msg);
+  }
+
+  /* ---------- 解析任务 ---------- */
+
+  function persistRun() {
+    if (!run) { try { sessionStorage.removeItem(STORE); } catch (e) {} return; }
+    saveJson(STORE, { status: run.status, progress: run.progress, ep: run.ep, startedAt: run.startedAt, duration: run.duration });
+  }
   function resumeTimer() {
-    if (!run || run.status !== "running") return;
+    if (!run) return;
     if (run.timer) clearInterval(run.timer);
     run.timer = setInterval(function () {
-      if (!run || run.status !== "running") return;
-      var elapsed = Date.now() - run.startedAt;
-      run.progress = Math.min(1, elapsed / (run.duration || DUR));
+      if (!run) return;
+      run.progress = Math.min(1, (Date.now() - run.startedAt) / run.duration);
       paintEntry();
-      persist();
+      persistRun();
       if ($("rp-setup") && !$("rp-setup").hidden) paintSetup();
       if (run.progress >= 1) finishRun();
     }, 120);
@@ -224,116 +307,26 @@
   function finishRun() {
     if (!run) return;
     if (run.timer) clearInterval(run.timer);
-    run.status = "ready";
-    run.progress = 1;
-    if (!run.changes || !run.changes.length) {
-      run.changes = buildChanges(run.scope, run.types);
-      run.unchanged = unchangedCount(run.scope, run.types, run.changes);
-      run.view = Object.keys(KINDS).filter(function (k) { return run.types[k]; })[0];
-    }
-    syncConflicts();
-    paintEntry();
-    persist();
+    var ep = run.ep;
+    var vs = ensureVersions(ep);
+    var no = vs.list[vs.list.length - 1].no + 1;
+    vs.list.push(buildVersion(ep, no));
+    vstate.unseen = { ep: ep, no: no };
+    run = null;
+    persistRun();
     var visible = $("rp-setup") && !$("rp-setup").hidden;
     closeSetup();
-    if (visible) openReview();
-    else ReplicaUI.toast(run.scopeLabel + "解析完成：" + run.changes.length + " 项变更待确认，点「解析结果」查看");
+    paintEntry();
+    render();
+    if (visible) openVersions(ep, no);
+    else ReplicaUI.toast("第" + ep + "集 V" + no + " 已生成，点「第" + ep + "集 V" + no + " 待查看」对比");
   }
   function restore() {
-    try {
-      var raw = sessionStorage.getItem(STORE);
-      if (!raw) return;
-      var data = JSON.parse(raw);
-      if (!data || !data.status) return;
-      run = {
-        status: data.status,
-        progress: data.progress || 0,
-        scope: data.scope || [],
-        types: data.types || { char: true, scene: true, prop: true },
-        scopeLabel: data.scopeLabel || scopeText(data.scope || []),
-        typeLabel: data.typeLabel || typeText(data.types || {}),
-        unchanged: data.unchanged || 0,
-        view: data.view,
-        startedAt: data.startedAt || Date.now(),
-        duration: data.duration || DUR,
-        timer: 0,
-        changes: (data.changes || []).map(hydrateChange)
-      };
-      if (data.note != null) cfg.note = data.note;
-      if (run.status === "running") {
-        if (Date.now() - run.startedAt >= (run.duration || DUR)) finishRun();
-        else resumeTimer();
-      } else if (run.status === "ready") {
-        syncConflicts();
-      }
-      paintEntry();
-      if (run.status === "ready") {
-        ReplicaUI.toast("已恢复上次解析结果，共 " + run.changes.length + " 项待确认");
-      } else if (run.status === "running") {
-        ReplicaUI.toast("已恢复后台解析任务：" + run.scopeLabel);
-      }
-    } catch (e) { clearPersist(); run = null; }
-  }
-  function apply() {
-    syncConflicts();
-    var applied = 0;
-    var created = 0;
-    var skipped = 0;
-    run.changes.forEach(function (c) {
-      if (!c.on) return;
-      if (c.deleted || ((c.kind === "dup" || c.kind === "look" || c.kind === "change" || c.kind === "gone") && !stillExists(c.target))) {
-        skipped += 1;
-        return;
-      }
-      applied += 1;
-      var list = listOf(c.type);
-      if (c.kind === "add" || (c.kind === "dup" && c.choice === "new")) {
-        var eps = c.data ? c.data.eps : run.scope.slice(0, 1);
-        var id = "rp-" + c.key;
-        var item = { id: id, name: c.name, desc: c.data && c.data.desc || "", status: "pending", eps: eps.slice(), image: "", reparse: "new" };
-        if (c.type === "char") {
-          item.role = c.data && c.data.role || "配角";
-          item.looks = 1;
-          item.looksList = [{ id: "main", name: c.name + "-默认形象", eps: epsString(eps), image: "", prompt: item.desc }];
-        }
-        list.push(item);
-        created += 1;
-        return;
-      }
-      if (c.kind === "dup") {
-        run.scope.forEach(function (n) { if (c.target.eps.indexOf(n) < 0) c.target.eps.push(n); });
-        c.target.eps.sort(function (a, b) { return a - b; });
-        c.target.reparse = c.target.reparse || "updated";
-        return;
-      }
-      if (c.kind === "look") {
-        c.target.looksList.push({ id: "rp-" + c.key, parentId: (c.target.looksList[0] || {}).id, name: c.name, eps: epsString(c.data.eps), image: c.target.image, prompt: c.detail[0] });
-        c.target.looks = (c.target.looks || 0) + 1;
-        c.target.reparse = "updated";
-        created += 1;
-        return;
-      }
-      if (c.kind === "change") {
-        if (c.data.desc) c.target.desc = c.data.desc;
-        c.target.reparse = "updated";
-        return;
-      }
-      if (c.kind === "gone") {
-        c.target.eps = c.target.eps.filter(function (n) { return run.scope.indexOf(n) < 0; });
-        c.target.reparse = c.target.eps.length ? "updated" : "gone";
-      }
-    });
-    var summary = run.scopeLabel;
-    run = null;
-    clearPersist();
-    paintEntry();
-    closeReview();
-    render();
-    if (typeof syncGenButton === "function") syncGenButton();
-    if (typeof renderReadyBanner === "function") renderReadyBanner();
-    var msg = applied ? "已应用 " + applied + " 项变更（" + summary + "）" + (created ? "，新增 " + created + " 项待生成" : "") : "没有采纳任何变更，资产库保持不变";
-    if (skipped) msg += "，跳过 " + skipped + " 项已删除资产";
-    ReplicaUI.toast(msg);
+    var data = loadJson(STORE, null);
+    if (!data || data.status !== "running") return;
+    run = { status: "running", progress: data.progress || 0, ep: data.ep, startedAt: data.startedAt, duration: data.duration || DUR, timer: 0 };
+    if (Date.now() - run.startedAt >= run.duration) finishRun();
+    else { resumeTimer(); ReplicaUI.toast("已恢复后台解析任务：第" + run.ep + "集"); }
   }
 
   /* ---------- 入口按钮 ---------- */
@@ -342,10 +335,11 @@
   function paintEntry() {
     var btn = $("rp-entry");
     if (!btn) return;
-    btn.classList.toggle("is-running", !!(run && run.status === "running"));
-    btn.classList.toggle("is-ready", !!(run && run.status === "ready"));
-    btn.innerHTML = ICON + "<span>" + (!run ? "重新解析" : run.status === "running" ? "解析中 " + Math.round(run.progress * 100) + "%" : "解析结果 " + run.changes.length) + "</span>";
-    btn.title = !run ? "按最新剧本重新识别角色、场景、道具" : run.status === "running" ? "正在重新解析" + run.scopeLabel + "，点击查看进度" : run.scopeLabel + "的解析结果待确认";
+    var un = vstate.unseen;
+    btn.classList.toggle("is-running", !!run);
+    btn.classList.toggle("is-ready", !run && !!un);
+    btn.innerHTML = ICON + "<span>" + (run ? "第" + run.ep + "集解析中 " + Math.round(run.progress * 100) + "%" : un ? "第" + un.ep + "集 V" + un.no + " 待查看" : "重新解析") + "</span>";
+    btn.title = run ? "正在重新解析第" + run.ep + "集，点击查看进度" : un ? "第" + un.ep + "集已生成新版本，点击对比" : "按最新剧本重新解析某一集的角色、场景、道具";
   }
 
   /* ---------- 弹窗：设置 / 进度 ---------- */
@@ -362,14 +356,8 @@
     }
     return el;
   }
-  function openSetup() {
-    if (run && run.status === "ready") { openReview(); return; }
-    if (!run) {
-      cfg.eps = episodeFilterNumbers.length ? episodeFilterNumbers.slice() : [1];
-      cfg.scope = "eps";
-      cfg.types = { char: true, scene: true, prop: true };
-      cfg.types[tab] = true;
-    }
+  function openSetup(ep) {
+    if (!run) cfg.ep = ep || (episodeFilterNumbers.length ? episodeFilterNumbers[0] : 1);
     maskEl("rp-setup", "rp-sheet").hidden = false;
     paintSetup();
   }
@@ -377,235 +365,227 @@
 
   function paintSetup() {
     var box = $("rp-setup").firstChild;
-    if (run && run.status === "running") {
+    if (run) {
       var at = Math.min(STEPS.length - 1, Math.floor(run.progress * STEPS.length));
       box.innerHTML =
-        '<div class="rp-head"><div><h3>正在重新解析</h3><p>' + esc(run.scopeLabel) + " · " + esc(run.typeLabel) + '</p></div><button type="button" class="rp-x" data-rp="close-setup" aria-label="关闭">×</button></div>' +
+        '<div class="rp-head"><div><h3>正在重新解析第' + run.ep + '集</h3><p>角色、场景、道具 · 已扣 ' + COST + ' 积分</p></div><button type="button" class="rp-x" data-rp="close-setup" aria-label="关闭">×</button></div>' +
         '<div class="rp-progress"><i style="width:' + Math.round(run.progress * 100) + '%"></i></div>' +
         '<ol class="rp-steps">' + STEPS.map(function (s, i) {
           return '<li class="' + (i < at ? "done" : i === at ? "on" : "") + '">' + esc(s) + "</li>";
         }).join("") + "</ol>" +
-        '<p class="rp-note">解析期间可以继续操作资产库；完成后按钮会变成「解析结果」，点开逐项确认。</p>' +
+        '<p class="rp-note">解析期间可以继续操作资产库；完成后生成一个新版本，不会直接改动资产库，可对比后再决定是否切换。取消解析会退回积分。</p>' +
         '<div class="rp-acts"><button type="button" class="btn" data-rp="cancel-run">取消解析</button><button type="button" class="btn purple" data-rp="close-setup">后台运行</button></div>';
       return;
     }
-    var eps = scopeEps();
-    var ok = eps.length && Object.keys(cfg.types).some(function (k) { return cfg.types[k]; });
-    var mins = Math.max(1, Math.ceil(eps.length / 3));
+    var empty = isEmptyEp(cfg.ep);
+    var vs = versionsOf(cfg.ep);
     box.innerHTML =
-      '<div class="rp-head"><div><h3>重新解析资产</h3><p>按最新剧本重新识别，结果先给你确认，不会直接覆盖资产库</p></div><button type="button" class="rp-x" data-rp="close-setup" aria-label="关闭">×</button></div>' +
-      '<section class="rp-sec"><div class="rp-label">解析范围</div>' +
-        '<div class="rp-seg"><button type="button" class="' + (cfg.scope === "eps" ? "on" : "") + '" data-rp="scope" data-v="eps">按集选择</button><button type="button" class="' + (cfg.scope === "all" ? "on" : "") + '" data-rp="scope" data-v="all">全剧 ' + TOTAL_EPS + " 集</button></div>" +
-        (cfg.scope === "eps"
-          ? '<div class="rp-eps">' + allEps().map(function (n) {
-              return '<button type="button" class="' + (cfg.eps.indexOf(n) > -1 ? "on" : "") + '" data-rp="ep" data-v="' + n + '">' + n + "</button>";
-            }).join("") + '</div><p class="rp-hint">可多选；单集解析只调整所选集的资产归属，不影响其他集</p>'
-          : '<p class="rp-hint">全剧重新比对，所有集的资产归属都会重新计算</p>') +
+      '<div class="rp-head"><div><h3>重新解析</h3><p>按最新剧本重新解析一集，生成一个新版本；对比后再决定是否切换</p></div><button type="button" class="rp-x" data-rp="close-setup" aria-label="关闭">×</button></div>' +
+      '<section class="rp-sec"><div class="rp-label">选择集数<small>单选</small></div>' +
+        '<div class="rp-eps">' + allEps().map(function (n) {
+          var warn = isEmptyEp(n);
+          var v = versionsOf(n);
+          var many = v && v.list.length > 1;
+          return '<button type="button" class="' + (cfg.ep === n ? "on" : "") + (warn ? " is-empty" : "") + '" data-rp="ep" data-v="' + n + '"' +
+            (warn ? ' title="本集未解析出资产"' : many ? ' title="已有 ' + v.list.length + ' 个版本"' : "") + ">" + n + (warn ? "<i></i>" : "") + (many ? "<sup>" + v.list.length + "</sup>" : "") + "</button>";
+        }).join("") + "</div>" +
+        (empty
+          ? '<p class="rp-hint is-warn">第' + cfg.ep + "集已自动重试 3 次仍未解析出资产，重新解析前建议先检查本集剧本内容</p>"
+          : '<p class="rp-hint">将对第' + cfg.ep + "集的角色（含服装形象）、场景、道具整批重新解析</p>") +
       "</section>" +
-      '<section class="rp-sec"><div class="rp-label">解析类型</div><div class="rp-types">' +
-        typeBox("char", "角色", "含服装形象") + typeBox("scene", "场景", "含场景子图") + typeBox("prop", "道具", "") +
-      "</div></section>" +
-      '<section class="rp-sec"><div class="rp-label">补充要求<small>选填</small></div>' +
-        '<textarea class="rp-textarea" data-rp-input="note" placeholder="例如：第 3 集新增的保镖统一按群演处理；贺总就是贺芷">' + esc(cfg.note) + "</textarea></section>" +
-      '<ul class="rp-rules"><li>已生成的图片、绑定的音色不会被覆盖</li><li>不会自动删除资产，不再出现的只移出所选集</li><li>手动新增的资产不参与比对；Agent 解析的名称保持不变</li></ul>' +
-      '<div class="rp-acts"><span class="rp-sum">' + (ok ? esc(scopeText(eps)) + " · " + esc(typeText(cfg.types)) + " · 预计 " + mins + " 分钟" : "请选择集数和类型") + '</span>' +
-        '<button type="button" class="btn" data-rp="close-setup">取消</button><button type="button" class="btn purple" data-rp="start"' + (ok ? "" : " disabled") + ">开始解析</button></div>";
-  }
-  function typeBox(k, name, sub) {
-    return '<label class="rp-type' + (cfg.types[k] ? " on" : "") + '"><input type="checkbox" data-rp-input="type" value="' + k + '"' + (cfg.types[k] ? " checked" : "") + "><b>" + name + "</b>" + (sub ? "<small>" + sub + "</small>" : "") + "</label>";
+      (vs && vs.list.length > 1
+        ? '<div class="rp-ver-info">' + LAYER_ICON + "<span>第" + cfg.ep + "集已有 " + vs.list.length + " 个版本，当前使用 <b>" + verName(vs, vs.using) + "</b>" +
+'</span><button type="button" data-rp="versions" data-v="' + cfg.ep + '">版本记录</button></div>'
+        : "") +
+      '<ul class="rp-rules"><li>解析结果作为新版本保存，不会直接改动资产库</li><li>切换版本时，已生成的图片、绑定的音色保留；不删除资产，只调整本集归属</li><li>手动上传的资产不受影响；只影响第' + cfg.ep + "集，其他集不变</li></ul>" +
+      '<div class="rp-acts"><span class="rp-sum">第' + cfg.ep + '集 · 消耗 <b class="rp-cost">' + COST + " 积分</b></span>" +
+        '<button type="button" class="btn" data-rp="close-setup">取消</button><button type="button" class="btn purple" data-rp="start">开始解析</button></div>';
   }
 
   function start() {
-    if (run && run.status === "ready") {
-      ReplicaUI.toast("请先应用或放弃当前解析结果，再发起新的解析");
-      openReview();
-      return;
-    }
-    var eps = scopeEps();
-    var types = Object.assign({}, cfg.types);
-    run = {
-      status: "running", progress: 0, scope: eps, types: types,
-      scopeLabel: scopeText(eps), typeLabel: typeText(types),
-      timer: 0, changes: [], startedAt: Date.now(), duration: DUR
-    };
+    ensureVersions(cfg.ep);
+    run = { status: "running", progress: 0, ep: cfg.ep, timer: 0, startedAt: Date.now(), duration: DUR };
     paintEntry();
     paintSetup();
-    persist();
+    persistRun();
     resumeTimer();
+    ReplicaUI.toast("已扣除 " + COST + " 积分，开始重新解析第" + cfg.ep + "集");
   }
 
-  /* ---------- 弹窗：变更确认 ---------- */
+  /* ---------- 弹窗：版本记录与对比 ---------- */
 
-  function openReview() {
-    syncConflicts();
+  function openVersions(ep, no) {
+    var vs = ensureVersions(ep);
+    view.ep = ep;
+    view.sel = no || (vs.list[vs.list.length - 1].no === vs.using && vs.list.length > 1 ? vs.list[vs.list.length - 2].no : vs.list[vs.list.length - 1].no);
+    view.tab = "char";
+    view.confirmDel = 0;
+    if (vstate.unseen && vstate.unseen.ep === ep) { vstate.unseen = null; paintEntry(); }
+    closeSetup();
     maskEl("rp-review", "rp-sheet rp-review").hidden = false;
-    paintReview();
+    paintVersions();
   }
-  function closeReview() { var el = $("rp-review"); if (el) el.hidden = true; }
+  function closeVersions() { var el = $("rp-review"); if (el) el.hidden = true; }
+  function deleteVersion(ep, no) {
+    var vs = versionsOf(ep);
+    if (!vs || no === vs.using) return;
+    vs.list = vs.list.filter(function (v) { return v.no !== no; });
+    if (vstate.unseen && vstate.unseen.ep === ep && vstate.unseen.no === no) { vstate.unseen = null; paintEntry(); }
+    var others = vs.list.filter(function (v) { return v.no !== vs.using; });
+    view.sel = others.length ? others[others.length - 1].no : vs.using;
+    view.confirmDel = 0;
+    paintVersions();
+    paintNotices();
+    ReplicaUI.toast("已删除第" + ep + "集 V" + no + "，资产库没有变化");
+  }
 
-  function paintReview() {
+  function paintVersions() {
     var box = $("rp-review").firstChild;
-    var counts = { add: 0, change: 0, gone: 0, dup: 0 };
-    run.changes.forEach(function (c) { counts[c.kind === "look" ? "add" : c.kind] += 1; });
-    var picked = run.changes.filter(function (c) { return c.on; }).length;
-    var tabs = Object.keys(KINDS).filter(function (k) { return run.types[k]; });
-    var rows = run.changes.filter(function (c) { return c.type === run.view; });
-    var groups = [
-      { title: "新增", kinds: ["add", "look"], tip: "采纳后加入资产库，状态为待生成" },
-      { title: "可能重复", kinds: ["dup"], tip: "名称不同但可能是同一个资产；Agent 解析的名称不能改，只能合并或新建" },
-      { title: "有变化", kinds: ["change"], tip: "采纳后更新描述；已生成的图片保留，卡片标记「已更新」可按需重新生成" },
-      { title: "不再出现", kinds: ["gone"], tip: "采纳后只移出所选集，不删除资产；仍被分镜引用的默认不采纳" }
-    ];
+    var ep = view.ep;
+    var vs = versionsOf(ep);
+    var sel = verOf(vs, view.sel) || verOf(vs, vs.using);
+    var cur = snapshot(ep);
+    var same = sel.no === vs.using;
+    var d = diff(cur, sel.entries);
+    var latest = vs.list[vs.list.length - 1].no;
+    var curRows = d.cur.filter(function (r) { return r.e.type === view.tab; });
+    var nextRows = d.next.filter(function (r) { return r.e.type === view.tab; });
     box.innerHTML =
-      '<div class="rp-head"><div><h3>确认解析变更</h3><p>' + esc(run.scopeLabel) + " · " + esc(run.typeLabel) + " · 只有勾选的变更会写入资产库</p></div>" +
+      '<div class="rp-head"><div><h3>第' + ep + "集 · 版本记录</h3><p>共 " + vs.list.length + " 个版本，当前使用 " + verName(vs, vs.using) + "。选择一个版本与当前对比，可整批切换；切换后仍可切回其他版本</p></div>" +
         '<button type="button" class="rp-x" data-rp="close-review" aria-label="关闭">×</button></div>' +
-      '<div class="rp-chips"><span class="add">新增 ' + counts.add + '</span><span class="dup">可能重复 ' + counts.dup + '</span><span class="change">有变化 ' + counts.change + '</span><span class="gone">不再出现 ' + counts.gone + "</span><span>无变化 " + run.unchanged + "</span></div>" +
-      '<div class="rp-tabs">' + tabs.map(function (k) {
-        var n = run.changes.filter(function (c) { return c.type === k; }).length;
-        return '<button type="button" class="' + (run.view === k ? "on" : "") + '" data-rp="view" data-v="' + k + '">' + KINDS[k] + " <b>" + n + "</b></button>";
+      '<div class="rp-vers">' + vs.list.map(function (v) {
+        var dd = diff(cur, v.entries);
+        var meta = v.no === vs.using ? "使用中" : v.no === 1 ? v.at : v.at + (dd.add || dd.out ? " · +" + dd.add + " / −" + dd.out : " · 无差异");
+        return '<button type="button" class="rp-ver' + (v.no === sel.no ? " on" : "") + (v.no === vs.using ? " is-using" : "") + '" data-rp="pick-ver" data-v="' + v.no + '">' +
+          "<b>V" + v.no + (v.no === 1 ? " 初始解析" : "") + (v.no === latest && v.no !== 1 ? '<i class="rp-latest">最新</i>' : "") + "</b><small>" + esc(meta) + "</small></button>";
       }).join("") + "</div>" +
-      '<div class="rp-list">' + (rows.length ? groups.map(function (g) {
-        var items = rows.filter(function (c) { return g.kinds.indexOf(c.kind) > -1; });
-        if (!items.length) return "";
-        return '<section class="rp-group"><div class="rp-group-head"><b>' + g.title + "</b><small>" + g.tip + "</small></div>" + items.map(itemHtml).join("") + "</section>";
-      }).join("") : '<p class="rp-empty">' + KINDS[run.view] + "没有变化</p>") + "</div>" +
-      '<div class="rp-acts"><span class="rp-sum">已选 ' + picked + " / " + run.changes.length + ' 项</span>' +
-        '<button type="button" class="btn" data-rp="all-on">全部采纳</button>' +
-        '<button type="button" class="btn" data-rp="discard">放弃本次结果</button>' +
-        '<button type="button" class="btn purple" data-rp="apply">应用变更</button></div>';
+      (same
+        ? '<p class="rp-same">' + verName(vs, sel.no) + " 是第" + ep + "集当前使用的版本。选择上方其他版本进行对比和切换</p>"
+        : '<div class="rp-chips"><span class="add">新增 ' + d.add + '</span><span>保留 ' + d.keep + '</span><span class="gone">移出本集 ' + d.out + "</span></div>") +
+      '<div class="rp-tabs">' + Object.keys(KINDS).map(function (k) {
+        var a = d.cur.filter(function (r) { return r.e.type === k; }).length;
+        var b = d.next.filter(function (r) { return r.e.type === k; }).length;
+        return '<button type="button" class="' + (view.tab === k ? "on" : "") + '" data-rp="view" data-v="' + k + '">' + KINDS[k] + " <b>" + (same ? a : a + " → " + b) + "</b></button>";
+      }).join("") + "</div>" +
+      '<div class="rp-versions' + (same ? " is-single" : "") + '">' +
+        columnHtml("当前使用 · " + verName(vs, vs.using), curRows, "cur", "当前没有" + KINDS[view.tab] + (cur.length ? "" : "（本集未解析出资产）")) +
+        (same ? "" : '<span class="rp-version-arrow" aria-hidden="true">→</span>' +
+          columnHtml(verName(vs, sel.no) + " · " + sel.at, nextRows, "next", "该版本没有解析出" + KINDS[view.tab], true)) +
+      "</div>" +
+      '<div class="rp-acts"><span class="rp-sum">' + (same ? "第" + ep + "集共 " + cur.length + " 项资产；使用中的版本不能删除" : "切换后第" + ep + "集共 " + sel.entries.length + " 项资产；移出本集的资产不会被删除") + "</span>" +
+        (same ? "" : '<button type="button" class="btn rp-del' + (view.confirmDel === sel.no ? " is-confirm" : "") + '" data-rp="del-ver" data-v="' + sel.no + '">' + (view.confirmDel === sel.no ? "确认删除 V" + sel.no + "？" : "删除此版本") + "</button>") +
+        '<button type="button" class="btn" data-rp="close-review">' + (same ? "关闭" : "暂不切换") + "</button>" +
+        (same ? "" : '<button type="button" class="btn purple" data-rp="apply-ver" data-v="' + sel.no + '">切换到 ' + verName(vs, sel.no) + "</button>") + "</div>";
   }
-  function itemHtml(c) {
-    var k = CHANGE[c.kind];
-    var thumb = c.image ? '<img src="' + esc(c.image) + '" alt="">' : '<span class="rp-thumb-empty">' + (c.type === "char" ? EMPTY_PERSON_ICON : EMPTY_IMAGE_ICON) + "</span>";
-    var extra = "";
-    if (c.kind === "dup" && c.target) {
-      extra = '<div class="rp-choice"><button type="button" class="' + (c.choice === "merge" ? "on" : "") + '" data-rp="choice" data-k="' + c.key + '" data-v="merge">并入「' + esc(c.target.name) + '」</button><button type="button" class="' + (c.choice === "new" ? "on" : "") + '" data-rp="choice" data-k="' + c.key + '" data-v="new">作为新' + KINDS[c.type] + "</button></div>";
+  function columnHtml(title, rows, side, emptyText, accent) {
+    return '<section class="rp-version' + (accent ? " is-next" : "") + '"><div class="rp-version-head"><b>' + esc(title) + "</b><small>" + rows.length + " 项</small></div>" +
+      '<div class="rp-version-list">' + (rows.length ? rows.map(function (r) { return rowHtml(r, side); }).join("") : '<p class="rp-empty">' + esc(emptyText) + "</p>") + "</div></section>";
+  }
+  function thumbHtml(e) {
+    var item = !e.look && findById(e.id);
+    var img = item ? item.image : e.image;
+    return img ? '<img src="' + esc(img) + '" alt="">' : '<span class="rp-thumb-empty">' + (e.type === "char" ? EMPTY_PERSON_ICON : EMPTY_IMAGE_ICON) + "</span>";
+  }
+  function rowHtml(r, side) {
+    var e = r.e;
+    var tag = "";
+    var note = "";
+    var refs = refCount(e.id);
+    if (side === "cur") {
+      if (r.state === "out") { tag = '<span class="rp-tag is-out">切换后移出</span>'; note = refs ? "被 " + refs + " 个分镜引用，资产保留" : "资产保留，只解除与本集的关联"; }
+      else { tag = '<span class="rp-tag">保留</span>'; note = e.look ? "子形象" : "图片和音色不变"; }
+    } else if (r.state === "new") {
+      tag = '<span class="rp-new">NEW</span>'; note = e.look ? "新服装形象，切换后待生成" : (e.data && e.data.role ? e.data.role + " · " : "") + (e.data && e.data.desc || "切换后待生成");
+    } else if (r.state === "join") {
+      tag = '<span class="rp-tag is-join">新关联本集</span>'; note = "已有资产，图片和音色不变";
+    } else if (r.state === "deleted") {
+      tag = '<span class="rp-tag is-out">已删除</span>'; note = "资产已被删除，切换时跳过";
+    } else {
+      tag = '<span class="rp-tag">保留</span>'; note = "图片和音色不变";
     }
-    var badges = "";
-    if (c.conflict) badges += '<em class="rp-ref rp-conflict">冲突</em>';
-    if (c.deleted) badges += '<em class="rp-ref rp-deleted">资产已删除，应用时跳过</em>';
-    return '<div class="rp-item' + (c.on ? " on" : "") + (c.conflict ? " is-conflict" : "") + (c.deleted ? " is-deleted" : "") + '">' +
-        '<label class="rp-check"><input type="checkbox" data-rp-input="pick" value="' + c.key + '"' + (c.on ? " checked" : "") + (c.deleted ? " disabled" : "") + "></label>" +
-        '<span class="rp-thumb">' + thumb + "</span>" +
-        '<div class="rp-main"><div class="rp-item-top"><span class="rp-kind ' + k.cls + '">' + k.tag + "</span><b>" + esc(c.name) + "</b><small>" + esc(c.meta) + "</small>" +
-          (c.refs ? '<em class="rp-ref">被 ' + c.refs + " 个分镜引用</em>" : "") + badges + "</div>" +
-          c.detail.map(function (d) { return "<p>" + esc(d) + "</p>"; }).join("") + extra +
-        "</div></div>";
+    var cls = r.state === "out" ? " is-out" : side === "next" && r.state === "new" ? " is-new" : r.state === "deleted" ? " is-deleted" : "";
+    return '<div class="rp-row' + cls + '"><span class="rp-thumb">' + thumbHtml(e) + "</span>" +
+      '<div class="rp-main"><div class="rp-item-top"><b>' + esc(e.name) + "</b>" + tag + "</div><small>" + esc(note) + "</small></div></div>";
   }
 
   /* ---------- 卡片标记 ---------- */
 
   window.reparseTagHtml = function (a) {
     if (!a.reparse) return "";
-    var map = { "new": ["新解析", "new"], updated: ["已更新", "updated"], gone: ["未在剧本中出现", "gone"] };
+    var map = { "new": ["NEW", "new", "重新解析后新增的资产"], gone: ["未在剧本中出现", "gone", "所有出场集数都已移除"] };
     var t = map[a.reparse];
-    return '<span class="tag asset-reparse is-' + t[1] + '" title="来自最近一次重新解析">' + t[0] + "</span>";
+    return t ? '<span class="tag asset-reparse is-' + t[1] + '" title="' + t[2] + '">' + t[0] + "</span>" : "";
   };
+  if (typeof subCardHtml === "function") {
+    var _subCardHtml = subCardHtml;
+    subCardHtml = function (row, entry) {
+      var html = _subCardHtml(row, entry);
+      if (entry.look.reparse !== "new") return html;
+      return html.replace('<span class="tag asset-sub-tag">子角色</span>', '<span class="tag asset-sub-tag">子角色</span>' + reparseTagHtml(entry.look));
+    };
+  }
+
+  if (typeof fillLookForm === "function") {
+    var _fillLookForm = fillLookForm;
+    fillLookForm = function (look) {
+      var ret = _fillLookForm.apply(this, arguments);
+      var seen = false;
+      if (currentChar && currentChar.reparse === "new") { delete currentChar.reparse; seen = true; }
+      if (look && look.reparse === "new") { delete look.reparse; seen = true; }
+      if (seen) render();
+      return ret;
+    };
+  }
 
   /* ---------- 交互 ---------- */
 
   document.addEventListener("click", function (e) {
     if (e.target.id === "rp-setup") { closeSetup(); return; }
-    if (e.target.id === "rp-review") { closeReview(); return; }
-    if (e.target.closest("#rp-entry")) { if (run && run.status === "running") { maskEl("rp-setup", "rp-sheet").hidden = false; paintSetup(); } else openSetup(); return; }
+    if (e.target.id === "rp-review") { closeVersions(); return; }
+    if (e.target.closest("#rp-entry")) {
+      if (!run && vstate.unseen) openVersions(vstate.unseen.ep, vstate.unseen.no);
+      else openSetup();
+      return;
+    }
     var t = e.target.closest("[data-rp]");
     if (!t || t.disabled) return;
     var act = t.dataset.rp;
+    if (act === "reparse-ep") { openSetup(Number(t.dataset.v)); return; }
+    if (act === "versions") { openVersions(Number(t.dataset.v)); return; }
+    if (act === "upload") { $("upload-asset").click(); return; }
     if (act === "close-setup") { closeSetup(); return; }
-    if (act === "scope") { cfg.scope = t.dataset.v; paintSetup(); return; }
-    if (act === "ep") {
-      var n = Number(t.dataset.v);
-      var at = cfg.eps.indexOf(n);
-      if (at > -1) cfg.eps.splice(at, 1); else cfg.eps.push(n);
-      cfg.eps.sort(function (a, b) { return a - b; });
-      paintSetup();
-      return;
-    }
+    if (act === "ep") { cfg.ep = Number(t.dataset.v); paintSetup(); return; }
     if (act === "start") { start(); return; }
-    if (act === "cancel-run") { if (run && run.timer) clearInterval(run.timer); run = null; clearPersist(); paintEntry(); closeSetup(); ReplicaUI.toast("已取消重新解析，资产库没有变化"); return; }
-    if (act === "close-review") { closeReview(); return; }
-    if (act === "view") { run.view = t.dataset.v; paintReview(); return; }
-    if (act === "choice") {
-      var c = run.changes.find(function (x) { return x.key === t.dataset.k; });
-      c.choice = t.dataset.v;
-      c.on = true;
-      persist();
-      paintReview();
+    if (act === "cancel-run") {
+      if (run && run.timer) clearInterval(run.timer);
+      run = null; persistRun(); paintEntry(); closeSetup();
+      ReplicaUI.toast("已取消重新解析，" + COST + " 积分已退回，资产库没有变化");
       return;
     }
-    if (act === "all-on") { run.changes.forEach(function (x) { if (!x.deleted) x.on = true; }); persist(); paintReview(); return; }
-    if (act === "discard") { run = null; clearPersist(); paintEntry(); closeReview(); ReplicaUI.toast("已放弃本次解析结果，资产库没有变化"); return; }
-    if (act === "apply") apply();
-  });
-  document.addEventListener("change", function (e) {
-    var t = e.target;
-    var key = t.dataset && t.dataset.rpInput;
-    if (key === "type") { cfg.types[t.value] = t.checked; paintSetup(); }
-    if (key === "pick") {
-      var c = run.changes.find(function (x) { return x.key === t.value; });
-      if (c.deleted) { t.checked = false; return; }
-      c.on = t.checked;
-      persist();
-      paintReview();
+    if (act === "close-review") { closeVersions(); return; }
+    if (act === "pick-ver") { view.sel = Number(t.dataset.v); view.confirmDel = 0; paintVersions(); return; }
+    if (act === "del-ver") {
+      var no = Number(t.dataset.v);
+      if (view.confirmDel !== no) { view.confirmDel = no; paintVersions(); return; }
+      deleteVersion(view.ep, no);
+      return;
     }
-  });
-  document.addEventListener("input", function (e) {
-    if (e.target.dataset && e.target.dataset.rpInput === "note") cfg.note = e.target.value;
+    if (act === "view") { view.tab = t.dataset.v; paintVersions(); return; }
+    if (act === "apply-ver") applyVersion(view.ep, Number(t.dataset.v));
   });
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape") return;
     var setup = $("rp-setup");
     var review = $("rp-review");
-    if (review && !review.hidden) { closeReview(); e.stopImmediatePropagation(); return; }
+    if (review && !review.hidden) { closeVersions(); e.stopImmediatePropagation(); return; }
     if (setup && !setup.hidden) { closeSetup(); e.stopImmediatePropagation(); }
   }, true);
 
   window.Reparse = {
-    assetTouched: assetTouched,
-    assetsDeleted: assetsDeleted,
-    getRun: function () { return run; }
+    getRun: function () { return run; },
+    versionsOf: versionsOf,
+    emptyEps: emptyEps
   };
-
-  if (typeof deleteAssets === "function") {
-    var _deleteAssets = deleteAssets;
-    deleteAssets = function (keys) {
-      var ids = [];
-      keys.forEach(function (key) {
-        var item = typeof assetByKey === "function" ? assetByKey(key) : null;
-        if (item) ids.push(item.id);
-      });
-      var result = _deleteAssets(keys);
-      assetsDeleted(ids);
-      return result;
-    };
-  }
-  if (typeof stashLookDraft === "function") {
-    var _stashLookDraft = stashLookDraft;
-    stashLookDraft = function () {
-      var before = currentChar && currentChar.desc;
-      var beforePrompt = editingLook && editingLook.prompt;
-      _stashLookDraft();
-      if (currentChar && editingLook && editingLook.prompt !== beforePrompt) assetTouched(currentChar);
-      if (currentChar && currentChar.desc !== before) assetTouched(currentChar);
-    };
-  }
-  if (typeof applyRewrite === "function") {
-    var _applyRewrite = applyRewrite;
-    applyRewrite = function () {
-      _applyRewrite();
-      if (currentChar) assetTouched(currentChar);
-    };
-  }
-  var genLookBtn = document.getElementById("gen-look");
-  if (genLookBtn && genLookBtn.onclick) {
-    var _genLook = genLookBtn.onclick;
-    genLookBtn.onclick = function (e) {
-      var beforePrompt = editingLook && editingLook.prompt;
-      var ret = _genLook.call(this, e);
-      if (currentChar && editingLook && editingLook.prompt !== beforePrompt) assetTouched(currentChar);
-      return ret;
-    };
-  }
 
   var anchor = $("upload-asset");
   if (anchor) {
