@@ -197,7 +197,7 @@ function cardHtml(row) {
   return '<article class="char-card asset-card asset-' + kind + " is-" + state + (picked ? " is-picked" : "") + '" data-kind="' + kind + '" data-i="' + row.i + '" data-key="' + key + '">' +
     '<div class="' + mediaClass + '">' + visual + hdBadge(cardUpscale(a)) + check + voiceBtn + delBtn + flag + "</div>" +
     '<div class="asset-card-info"><div class="asset-card-title"><h3><span class="asset-name" title="' + a.name + '">' + a.name + "</span>" +
-    roleTagsHtml(a, kind) + "</h3>" + (kind === "char" || looks > 1 ? lookMeta : "") + "</div>" +
+    roleTagsHtml(a, kind) + (window.reparseTagHtml ? reparseTagHtml(a) : "") + "</h3>" + (kind === "char" || looks > 1 ? lookMeta : "") + "</div>" +
     (a.desc ? "<p>" + a.desc + "</p>" : '<p class="asset-empty-desc">点击卡片直接编辑资产</p>') +
     "</div></article>";
 }
@@ -286,15 +286,8 @@ document.getElementById("grid").onclick = function (e) {
   }
   var gen = e.target.closest("[data-gen-asset]");
   if (gen) {
-    var parts = gen.dataset.genAsset.split(":");
-    var source = parts[0] === "char" ? D.characters : parts[0] === "scene" ? D.scenes : D.props;
-    var item = source[Number(parts[1])];
-    var wasUnbound = item && parts[0] === "char" && !item.voiceBind && assetState(item) === "pending";
-    var generated = item ? revealItemLooks(item) : 0;
-    render();
-    if (item && document.getElementById("look-dialog").classList.contains("open") && currentChar === item) fillLookForm(editingLook);
-    ReplicaUI.toast(generated ? "已生成「" + item.name + "」的 " + generated + " 项内容" : "这个资产没有待生成内容");
-    if (wasUnbound && generated) openVoiceDialog(item, true);
+    assetGenerationOff = {};
+    openGenerationConfirm("asset:" + gen.dataset.genAsset);
     return;
   }
   var bindVoice = e.target.closest("[data-bind-voice]");
@@ -462,9 +455,18 @@ function entryState(entry) {
   return isLookRevealed(entry.item, entry.look) ? "ready" : "pending";
 }
 
+var assetGenerationOff = {};
+function isAssetGenerationMode(mode) {
+  return mode.indexOf("asset:") === 0;
+}
+function generationEntryKey(entry) {
+  return entry.look ? entry.look.id : "_";
+}
+
 function generationTargets(mode) {
   var targets = [];
   eachAssetImage(function (entry) {
+    if (isAssetGenerationMode(mode) && entry.kind + ":" + entry.index !== mode.slice(6)) return;
     if (mode === "selected" && !selectedAssets[entry.kind + ":" + entry.index]) return;
     if (mode === "all" && !inEpisode(entry.item)) return;
     if (mode === "tab" && (entry.kind !== tab || !inEpisode(entry.item))) return;
@@ -477,6 +479,7 @@ function generationTargets(mode) {
 function generationSubmissionTargets(mode) {
   var onlyFirst = (mode === "all" || mode === "tab") && !assetImageStats(null, true).generated;
   return generationTargets(mode).filter(function (entry) {
+    if (isAssetGenerationMode(mode) && assetGenerationOff[generationEntryKey(entry)]) return false;
     if (onlyFirst && !FIRST_REVEAL[entry.item.id]) return false;
     if (onlyFirst && entry.look && entry.item.looksList.length > 1 && !lookHasImage(entry.item, entry.look)) return false;
     return true;
@@ -759,17 +762,63 @@ function refreshGenerationEstimate() {
   var note = document.getElementById("asset-generate-note");
   var confirm = document.getElementById("asset-generate-ok");
   var enough = D.credits >= cost;
+  document.getElementById("asset-generate-count").textContent = targets.length + " 项生成内容";
   document.getElementById("asset-generate-cost").textContent = "✦ " + cost;
   note.classList.toggle("is-error", !enough);
-  note.textContent = enough
+  note.textContent = !targets.length
+    ? "请至少勾选一项要生成的内容。"
+    : enough
     ? currentBulkGenerationModel().name + " · " + bulkGenerationChoice.quality + "，每项 " + unitCost + " 积分；提交后扣除。"
     : "积分不足：当前余额 ✦ " + D.credits.toLocaleString("en-US") + "，本次需要 ✦ " + cost + "。";
-  confirm.disabled = !enough;
+  confirm.disabled = !enough || !targets.length;
   confirm.innerHTML = "确认生成 <b>✦ " + cost + "</b>";
+}
+
+function paintAssetGenerationPicks(mode) {
+  var box = document.getElementById("asset-generate-picks");
+  var all = isAssetGenerationMode(mode) ? generationTargets(mode) : [];
+  box.hidden = all.length < 2;
+  if (box.hidden) return;
+  var kind = mode.slice(6).split(":")[0];
+  var unit = kind === "char" ? "形象" : kind === "scene" ? "子场景" : "子道具";
+  var on = all.filter(function (entry) { return !assetGenerationOff[generationEntryKey(entry)]; }).length;
+  document.getElementById("asset-generate-picks-title").textContent = "待生成" + unit + " · 已选 " + on + "/" + all.length;
+  document.getElementById("asset-generate-picks-all").textContent = on ? "全不选" : "全选";
+  document.getElementById("asset-generate-picks-list").innerHTML = all.map(function (entry) {
+    var key = generationEntryKey(entry);
+    var picked = !assetGenerationOff[key];
+    var failed = (entry.look ? entry.look.status : entry.item.status) === "failed";
+    var name = entry.look ? entry.look.name : entry.item.name;
+    var eps = entry.look && entry.look.eps ? "第 " + entry.look.eps + " 集" : "";
+    return '<label class="asset-generate-pick' + (picked ? " on" : "") + '">' +
+      '<input type="checkbox" data-gen-pick="' + key + '"' + (picked ? " checked" : "") + ">" +
+      '<span class="asset-generate-pick-name" title="' + name + '">' + name + "</span>" +
+      (eps ? '<span class="asset-generate-pick-eps" title="' + eps + '">' + eps + "</span>" : "") +
+      '<span class="asset-generate-pick-state' + (failed ? " is-failed" : "") + '">' + (failed ? "生成失败" : "待生成") + "</span></label>";
+  }).join("");
 }
 
 function openGenerationConfirm(mode) {
   var targets = generationSubmissionTargets(mode);
+  if (isAssetGenerationMode(mode)) {
+    var assetItem = assetByKey(mode.slice(6));
+    if (!assetItem || !targets.length) {
+      ReplicaUI.toast("这个资产没有待生成内容");
+      return;
+    }
+    var assetKind = mode.slice(6).split(":")[0];
+    var assetUnit = assetKind === "char" ? "角色" : assetKind === "scene" ? "场景" : "道具";
+    var partial = assetState(assetItem) === "partial";
+    pendingGenerationMode = mode;
+    paintBulkGenerationOptions();
+    paintAssetGenerationPicks(mode);
+    document.getElementById("asset-generate-title").textContent = (partial ? "补齐「" : "生成「") + assetItem.name + "」";
+    document.getElementById("asset-generate-range").textContent = assetItem.name + " · " + assetUnit;
+    refreshGenerationEstimate();
+    document.getElementById("asset-generate-dialog").classList.add("open");
+    return;
+  }
+  document.getElementById("asset-generate-picks").hidden = true;
   if (!targets.length) {
     ReplicaUI.toast(mode === "selected" ? "所选资产已生成或正在生成" : "所有资产已完成");
     return;
@@ -808,6 +857,22 @@ document.getElementById("asset-generate-quality").onclick = function (e) {
   paintBulkGenerationOptions();
   refreshGenerationEstimate();
 };
+document.getElementById("asset-generate-picks").onchange = function (e) {
+  var key = e.target.dataset.genPick;
+  if (!key) return;
+  if (e.target.checked) delete assetGenerationOff[key];
+  else assetGenerationOff[key] = true;
+  paintAssetGenerationPicks(pendingGenerationMode);
+  refreshGenerationEstimate();
+};
+document.getElementById("asset-generate-picks-all").onclick = function () {
+  var all = generationTargets(pendingGenerationMode);
+  var anyOn = all.some(function (entry) { return !assetGenerationOff[generationEntryKey(entry)]; });
+  assetGenerationOff = {};
+  if (anyOn) all.forEach(function (entry) { assetGenerationOff[generationEntryKey(entry)] = true; });
+  paintAssetGenerationPicks(pendingGenerationMode);
+  refreshGenerationEstimate();
+};
 document.getElementById("asset-generate-cancel").onclick = closeGenerationConfirm;
 document.getElementById("asset-generate-dialog").onclick = function (e) {
   if (e.target === this) closeGenerationConfirm();
@@ -829,6 +894,16 @@ document.getElementById("asset-generate-ok").onclick = function () {
   D.credits -= cost;
   document.getElementById("credits").textContent = ReplicaUI.credits();
   closeGenerationConfirm();
+  if (isAssetGenerationMode(mode)) {
+    var item = assetByKey(mode.slice(6));
+    var wasUnbound = mode.indexOf("asset:char:") === 0 && !item.voiceBind && assetState(item) === "pending";
+    submitGeneration(mode);
+    if (document.getElementById("look-dialog").classList.contains("open") && currentChar === item) fillLookForm(editingLook);
+    var left = generationTargets(mode).length;
+    ReplicaUI.toast("已扣除 " + cost + " 积分，提交「" + item.name + "」的 " + targets.length + " 项内容" + (left ? "，还有 " + left + " 项未生成" : ""));
+    if (wasUnbound) openVoiceDialog(item, true);
+    return;
+  }
   submitGeneration(mode);
   var remaining = mode === "selected" ? 0 : assetImageStats(null, true).remaining;
   ReplicaUI.toast(currentBulkGenerationModel().name + " · " + bulkGenerationChoice.quality + "，已扣除 " + cost + " 积分并提交 " + targets.length + " 项" + (remaining ? "，还有 " + remaining + " 项待生成" : ""));

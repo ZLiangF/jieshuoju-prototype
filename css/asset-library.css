@@ -773,6 +773,79 @@
   opacity: .28;
   cursor: not-allowed;
 }
+.asset-generate-picks {
+  margin-top: 14px;
+  border-radius: 12px;
+  background: rgba(255,255,255,.035);
+  border: 1px solid rgba(255,255,255,.08);
+}
+.asset-generate-picks[hidden] {
+  display: none;
+}
+.asset-generate-picks-head {
+  height: 36px;
+  padding: 0 12px 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(255,255,255,.07);
+  color: #9b99a3;
+  font-size: 12px;
+}
+.asset-generate-picks-head button {
+  color: #c4b5fd;
+  background: transparent;
+  font-size: 12px;
+}
+.asset-generate-picks-list {
+  max-height: 188px;
+  overflow: auto;
+  padding: 4px;
+}
+.asset-generate-pick {
+  min-height: 34px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border-radius: 8px;
+  color: #77757f;
+  font-size: 12px;
+  cursor: pointer;
+}
+.asset-generate-pick:hover {
+  background: rgba(255,255,255,.04);
+}
+.asset-generate-pick.on {
+  color: #e8e7ec;
+}
+.asset-generate-pick input {
+  flex: none;
+  accent-color: #7145d6;
+}
+.asset-generate-pick-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-generate-pick-eps {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #77757f;
+  font-size: 11px;
+}
+.asset-generate-pick-state {
+  flex: none;
+  color: #fbbf24;
+  font-size: 11px;
+}
+.asset-generate-pick-state.is-failed {
+  color: #f87171;
+}
 .asset-generate-summary {
   margin: 14px 0 12px;
   padding: 4px 14px;

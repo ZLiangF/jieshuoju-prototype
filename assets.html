@@ -4,9 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>资产库 · 离婚后（15集）</title>
-  <link rel="stylesheet" href="css/common.css?v=202611231219" />
-  <link rel="stylesheet" href="css/asset-library.css?v=202611231219" />
-  <link rel="stylesheet" href="css/asset-detail.css?v=202611231219" />
+  <link rel="stylesheet" href="css/common.css?v=202611301240" />
+  <link rel="stylesheet" href="css/asset-library.css?v=202611301240" />
+  <link rel="stylesheet" href="css/asset-detail.css?v=202611301240" />
+  <link rel="stylesheet" href="css/asset-reparse.css?v=202611301240" />
 </head>
 <body class="asset-page flow-page">
 <div class="app">
@@ -658,6 +659,13 @@
         <div class="asset-generate-quality" id="asset-generate-quality" role="radiogroup" aria-label="分辨率"></div>
       </div>
     </div>
+    <div class="asset-generate-picks" id="asset-generate-picks" hidden>
+      <div class="asset-generate-picks-head">
+        <span id="asset-generate-picks-title">待生成内容</span>
+        <button type="button" id="asset-generate-picks-all">全不选</button>
+      </div>
+      <div class="asset-generate-picks-list" id="asset-generate-picks-list"></div>
+    </div>
     <div class="asset-generate-summary">
       <div><span>生成范围</span><strong id="asset-generate-range"></strong></div>
       <div><span>生成数量</span><strong id="asset-generate-count"></strong></div>
@@ -746,15 +754,16 @@
   </div>
 </div>
 
-<script src="js/data.js?v=202611231219"></script>
-<script src="js/assets-core.js?v=202611231219"></script>
-<script src="js/assets-library.js?v=202611231219"></script>
-<script src="js/assets-dialogs.js?v=202611231219"></script>
-<script src="js/assets-detail.js?v=202611231219"></script>
-<script src="js/assets-mindmap.js?v=202611231219"></script>
-<script src="js/assets-preview.js?v=202611231219"></script>
-<script src="js/assets-composer.js?v=202611231219"></script>
-<script src="js/image-editor.js?v=202611231219"></script>
-<script src="js/assets-boot.js?v=202611231219"></script>
+<script src="js/data.js?v=202611301240"></script>
+<script src="js/assets-core.js?v=202611301240"></script>
+<script src="js/assets-library.js?v=202611301240"></script>
+<script src="js/assets-dialogs.js?v=202611301240"></script>
+<script src="js/assets-detail.js?v=202611301240"></script>
+<script src="js/assets-mindmap.js?v=202611301240"></script>
+<script src="js/assets-preview.js?v=202611301240"></script>
+<script src="js/assets-composer.js?v=202611301240"></script>
+<script src="js/image-editor.js?v=202611301240"></script>
+<script src="js/assets-reparse.js?v=202611301240"></script>
+<script src="js/assets-boot.js?v=202611301240"></script>
 </body>
 </html>
