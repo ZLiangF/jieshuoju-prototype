@@ -1,7 +1,7 @@
 /* 资产重新解析（单集 · 多版本）：每次重新解析一集生成一个新版本，所有版本都保留。
  * 用户选择任意版本与当前使用版本对比，整批替换；替换后仍可切回其他版本（含初始解析）。
  * 不删除资产，不覆盖已生成的图片和音色，已有资产名称和 ID 不变，手动新增的资产不参与；之前没有的资产标记 NEW。
- * 空集：自动重试 3 次仍未解析出资产的集，在集数筛选和资产列表中提示，可直接重新解析本集。
+ * 空集：自动重试 3 次仍未解析出资产的集，在集数筛选和资产列表中提示；可批量重新解析，结果直接写入资产库（作为 V1），不经过版本对比。
  */
 (function () {
   var KINDS = { char: "角色", scene: "场景", prop: "道具" };
@@ -10,10 +10,13 @@
   var STORE = "replica.reparse.v3";
   var DUR = 3200;
 
-  if (!D.episodes.some(function (ep) { return ep.no === 16; })) {
-    D.episodes.push({ id: "ep16", no: 16, title: "第16集：萧铭回乡祭母", roles: 0, scenes: 0, props: 0, shots: 0, status: "parse" });
-  }
-  var emptyFlags = { 16: true };
+  [
+    { id: "ep16", no: 16, title: "第16集：萧铭回乡祭母", roles: 0, scenes: 0, props: 0, shots: 0, status: "parse" },
+    { id: "ep17", no: 17, title: "第17集：贺芷独自赴约", roles: 0, scenes: 0, props: 0, shots: 0, status: "parse" }
+  ].forEach(function (ep) {
+    if (!D.episodes.some(function (e) { return e.no === ep.no; })) D.episodes.push(ep);
+  });
+  var emptyFlags = { 16: true, 17: true };
   var vstate = { eps: {}, unseen: null };
 
   var cfg = { ep: 1 };
@@ -66,8 +69,8 @@
     return '<div class="rp-empty-ep">' +
       '<span class="rp-empty-ep-icon">' + WARN_ICON + "</span>" +
       "<h3>第" + n + "集未解析出资产</h3>" +
-      "<p>已自动重试 3 次仍未识别到角色、场景或道具。<br>可以检查本集剧本内容后重新解析，或手动添加资产。</p>" +
-      '<div class="rp-empty-ep-acts"><button type="button" class="btn purple" data-rp="reparse-ep" data-v="' + n + '">重新解析本集</button>' +
+      "<p>已自动重试 3 次仍未识别到角色、场景或道具。<br>重新解析的结果会直接写入资产库，也可以手动添加资产。</p>" +
+      '<div class="rp-empty-ep-acts"><button type="button" class="btn purple" data-rp="reparse-empty" data-v="' + n + '"' + (run ? " disabled" : "") + ">重新解析本集</button>" +
       '<button type="button" class="btn" data-rp="upload">上传资产</button></div></div>';
   }
   function barEl(id, cls) {
@@ -88,8 +91,10 @@
     var single = episodeFilterNumbers.length === 1 && list.length === 1;
     note.hidden = !list.length || single;
     if (!note.hidden) {
+      var busy = run && run.kind === "empty";
       note.innerHTML = WARN_ICON + "<span>" + epsLabel(list) + "未解析出资产（已自动重试 3 次）</span>" +
-        list.map(function (n) { return '<button type="button" data-rp="reparse-ep" data-v="' + n + '">重新解析第' + n + "集</button>"; }).join("");
+        '<button type="button" data-rp="reparse-empty" data-v="' + list.join(",") + '"' + (run ? " disabled" : "") + ">" +
+          (busy ? "空集解析中 " + Math.round(run.progress * 100) + "%" : list.length > 1 ? "全部重新解析（" + list.length + " 集）" : "重新解析第" + list[0] + "集") + "</button>";
     }
     var bar = barEl("rp-version-bar", "rp-version-bar");
     var ep = episodeFilterNumbers.length === 1 ? episodeFilterNumbers[0] : 0;
@@ -156,15 +161,22 @@
     [{ type: "char", name: "贺家司机", role: "群演", desc: "贺家专职司机，寡言，常在车旁等候" }, { type: "scene", name: "贺家书房", desc: "夜 · 内" }, { type: "prop", name: "录音笔", desc: "萧铭暗中录下谈话用的黑色录音笔" }],
     [{ type: "char", name: "贺家保镖", role: "群演", desc: "贺芷身边的保镖，黑色西装、耳麦，沉默寡言" }, { type: "char", name: "贺家司机", role: "群演", desc: "贺家专职司机，寡言，常在车旁等候" }, { type: "prop", name: "银色手镯", desc: "萧母遗物，细链银镯" }, { look: true }]
   ];
-  var EMPTY_POOLS = [
-    [{ type: "char", name: "萧铭" }, { type: "char", name: "贺芷" }, { type: "char", name: "萧母", role: "配角", desc: "萧铭已故的母亲，回忆中出现，朴素慈祥" }, { type: "scene", name: "萧家老宅", desc: "日 · 外" }, { type: "prop", name: "银色手镯", desc: "萧母遗物，细链银镯" }],
-    [{ type: "char", name: "萧铭" }, { type: "char", name: "萧母", role: "配角", desc: "萧铭已故的母亲，回忆中出现，朴素慈祥" }, { type: "scene", name: "萧家老宅", desc: "日 · 外" }, { type: "scene", name: "墓地" }]
-  ];
+  var EMPTY_RESULTS = {
+    16: [{ type: "char", name: "萧铭" }, { type: "char", name: "贺芷" }, { type: "char", name: "萧母", role: "配角", desc: "萧铭已故的母亲，回忆中出现，朴素慈祥" }, { type: "scene", name: "萧家老宅", desc: "日 · 外" }, { type: "prop", name: "银色手镯", desc: "萧母遗物，细链银镯" }],
+    17: [{ type: "char", name: "贺芷" }, { type: "char", name: "神秘男子", role: "配角", desc: "约贺芷见面的陌生男子，戴鸭舌帽，看不清脸" }, { type: "scene", name: "江边咖啡馆", desc: "夜 · 内" }, { type: "prop", name: "牛皮纸信封", desc: "装着旧照片的牛皮纸信封" }]
+  };
+
+  function poolEntries(pool) {
+    return pool.map(function (p) {
+      var hit = byName(listOf(p.type), p.name);
+      if (hit && hit.source === "manual") return null;
+      return { type: p.type, name: p.name, id: hit ? hit.id : null, image: hit ? hit.image || "" : "", data: { role: p.role, desc: p.desc || "" } };
+    }).filter(Boolean);
+  }
 
   function buildVersion(ep, no) {
     var base = snapshot(ep);
-    var empty = !base.length;
-    var pool = (empty ? EMPTY_POOLS : POOLS)[(no - 2) % (empty ? EMPTY_POOLS.length : POOLS.length)];
+    var pool = POOLS[(no - 2) % POOLS.length];
     var entries = [];
     Object.keys(KINDS).forEach(function (type) {
       var cur = base.filter(function (e) { return e.type === type && !e.look; });
@@ -218,7 +230,7 @@
 
   /* ---------- 切换版本（整批替换） ---------- */
 
-  function applyVersion(ep, no) {
+  function writeVersion(ep, no) {
     var vs = versionsOf(ep);
     var ver = verOf(vs, no);
     var target = {};
@@ -275,14 +287,39 @@
     });
     vs.using = no;
     if (ver.entries.length) delete emptyFlags[ep];
-    closeVersions();
+    return { created: created, moved: moved, skipped: skipped };
+  }
+  function refreshLibrary() {
     paintEntry();
     paintEpisodeFilter();
     render();
     if (typeof syncGenButton === "function") syncGenButton();
     if (typeof renderReadyBanner === "function") renderReadyBanner();
-    var msg = "第" + ep + "集已切换到 " + verName(vs, no) + (created ? "，新增 " + created + " 项待生成" : "") + (moved ? "，" + moved + " 项移出本集" : "");
-    if (skipped) msg += "，跳过 " + skipped + " 项已删除资产";
+  }
+  function applyVersion(ep, no) {
+    var r = writeVersion(ep, no);
+    closeVersions();
+    refreshLibrary();
+    var msg = "第" + ep + "集已切换到 " + verName(versionsOf(ep), no) + (r.created ? "，新增 " + r.created + " 项待生成" : "") + (r.moved ? "，" + r.moved + " 项移出本集" : "");
+    if (r.skipped) msg += "，跳过 " + r.skipped + " 项已删除资产";
+    ReplicaUI.toast(msg);
+  }
+
+  /* 空集：解析结果直接写入资产库并作为 V1，不经过版本对比；可多集一起解析 */
+  function writeEmptyResults(eps) {
+    var total = 0;
+    var still = [];
+    eps.forEach(function (ep) {
+      var entries = poolEntries(EMPTY_RESULTS[ep] || []);
+      if (!entries.length) { still.push(ep); return; }
+      vstate.eps[ep] = { using: 0, list: [{ no: 1, at: clock(), entries: entries }] };
+      writeVersion(ep, 1);
+      total += entries.length;
+    });
+    refreshLibrary();
+    var done = eps.filter(function (n) { return still.indexOf(n) < 0; });
+    var msg = done.length ? epsLabel(done) + "重新解析完成，已写入 " + total + " 项资产" : "";
+    if (still.length) msg += (msg ? "；" : "") + epsLabel(still) + "仍未解析出资产";
     ReplicaUI.toast(msg);
   }
 
@@ -290,7 +327,7 @@
 
   function persistRun() {
     if (!run) { try { sessionStorage.removeItem(STORE); } catch (e) {} return; }
-    saveJson(STORE, { status: run.status, progress: run.progress, ep: run.ep, startedAt: run.startedAt, duration: run.duration });
+    saveJson(STORE, { status: run.status, kind: run.kind, eps: run.eps, progress: run.progress, ep: run.ep, startedAt: run.startedAt, duration: run.duration });
   }
   function resumeTimer() {
     if (!run) return;
@@ -300,6 +337,7 @@
       run.progress = Math.min(1, (Date.now() - run.startedAt) / run.duration);
       paintEntry();
       persistRun();
+      if (run.kind === "empty") paintNotices();
       if ($("rp-setup") && !$("rp-setup").hidden) paintSetup();
       if (run.progress >= 1) finishRun();
     }, 120);
@@ -307,6 +345,14 @@
   function finishRun() {
     if (!run) return;
     if (run.timer) clearInterval(run.timer);
+    if (run.kind === "empty") {
+      var eps = run.eps;
+      run = null;
+      persistRun();
+      closeSetup();
+      writeEmptyResults(eps);
+      return;
+    }
     var ep = run.ep;
     var vs = ensureVersions(ep);
     var no = vs.list[vs.list.length - 1].no + 1;
@@ -324,9 +370,9 @@
   function restore() {
     var data = loadJson(STORE, null);
     if (!data || data.status !== "running") return;
-    run = { status: "running", progress: data.progress || 0, ep: data.ep, startedAt: data.startedAt, duration: data.duration || DUR, timer: 0 };
+    run = { status: "running", kind: data.kind || "single", eps: data.eps || [data.ep], progress: data.progress || 0, ep: data.ep, startedAt: data.startedAt, duration: data.duration || DUR, timer: 0 };
     if (Date.now() - run.startedAt >= run.duration) finishRun();
-    else { resumeTimer(); ReplicaUI.toast("已恢复后台解析任务：第" + run.ep + "集"); }
+    else { resumeTimer(); ReplicaUI.toast("已恢复后台解析任务：" + epsLabel(run.eps)); }
   }
 
   /* ---------- 入口按钮 ---------- */
@@ -338,8 +384,9 @@
     var un = vstate.unseen;
     btn.classList.toggle("is-running", !!run);
     btn.classList.toggle("is-ready", !run && !!un);
-    btn.innerHTML = ICON + "<span>" + (run ? "第" + run.ep + "集解析中 " + Math.round(run.progress * 100) + "%" : un ? "第" + un.ep + "集 V" + un.no + " 待查看" : "重新解析") + "</span>";
-    btn.title = run ? "正在重新解析第" + run.ep + "集，点击查看进度" : un ? "第" + un.ep + "集已生成新版本，点击对比" : "按最新剧本重新解析某一集的角色、场景、道具";
+    var who = run ? (run.kind === "empty" ? (run.eps.length > 1 ? run.eps.length + " 个空集" : "第" + run.eps[0] + "集") : "第" + run.ep + "集") : "";
+    btn.innerHTML = ICON + "<span>" + (run ? who + "解析中 " + Math.round(run.progress * 100) + "%" : un ? "第" + un.ep + "集 V" + un.no + " 待查看" : "重新解析") + "</span>";
+    btn.title = run ? "正在重新解析" + epsLabel(run.eps) + "，点击查看进度" : un ? "第" + un.ep + "集已生成新版本，点击对比" : "按最新剧本重新解析某一集的角色、场景、道具";
   }
 
   /* ---------- 弹窗：设置 / 进度 ---------- */
@@ -367,13 +414,16 @@
     var box = $("rp-setup").firstChild;
     if (run) {
       var at = Math.min(STEPS.length - 1, Math.floor(run.progress * STEPS.length));
+      var isEmpty = run.kind === "empty";
       box.innerHTML =
-        '<div class="rp-head"><div><h3>正在重新解析第' + run.ep + '集</h3><p>角色、场景、道具 · 已扣 ' + COST + ' 积分</p></div><button type="button" class="rp-x" data-rp="close-setup" aria-label="关闭">×</button></div>' +
+        '<div class="rp-head"><div><h3>正在重新解析' + epsLabel(run.eps) + "</h3><p>" + (isEmpty ? "空集 · 结果直接写入资产库" : "角色、场景、道具 · 已扣 " + COST + " 积分") + '</p></div><button type="button" class="rp-x" data-rp="close-setup" aria-label="关闭">×</button></div>' +
         '<div class="rp-progress"><i style="width:' + Math.round(run.progress * 100) + '%"></i></div>' +
         '<ol class="rp-steps">' + STEPS.map(function (s, i) {
           return '<li class="' + (i < at ? "done" : i === at ? "on" : "") + '">' + esc(s) + "</li>";
         }).join("") + "</ol>" +
-        '<p class="rp-note">解析期间可以继续操作资产库；完成后生成一个新版本，不会直接改动资产库，可对比后再决定是否切换。取消解析会退回积分。</p>' +
+        '<p class="rp-note">' + (isEmpty
+          ? "解析期间可以继续操作资产库；完成后结果直接写入资产库（作为本集 V1），不需要对比切换。"
+          : "解析期间可以继续操作资产库；完成后生成一个新版本，不会直接改动资产库，可对比后再决定是否切换。取消解析会退回积分。") + "</p>" +
         '<div class="rp-acts"><button type="button" class="btn" data-rp="cancel-run">取消解析</button><button type="button" class="btn purple" data-rp="close-setup">后台运行</button></div>';
       return;
     }
@@ -390,26 +440,40 @@
             (warn ? ' title="本集未解析出资产"' : many ? ' title="已有 ' + v.list.length + ' 个版本"' : "") + ">" + n + (warn ? "<i></i>" : "") + (many ? "<sup>" + v.list.length + "</sup>" : "") + "</button>";
         }).join("") + "</div>" +
         (empty
-          ? '<p class="rp-hint is-warn">第' + cfg.ep + "集已自动重试 3 次仍未解析出资产，重新解析前建议先检查本集剧本内容</p>"
+          ? '<p class="rp-hint is-warn">第' + cfg.ep + "集是空集：解析结果直接写入资产库，不生成对比版本</p>"
           : '<p class="rp-hint">将对第' + cfg.ep + "集的角色（含服装形象）、场景、道具整批重新解析</p>") +
       "</section>" +
       (vs && vs.list.length > 1
         ? '<div class="rp-ver-info">' + LAYER_ICON + "<span>第" + cfg.ep + "集已有 " + vs.list.length + " 个版本，当前使用 <b>" + verName(vs, vs.using) + "</b>" +
 '</span><button type="button" data-rp="versions" data-v="' + cfg.ep + '">版本记录</button></div>'
         : "") +
-      '<ul class="rp-rules"><li>解析结果作为新版本保存，不会直接改动资产库</li><li>切换版本时，已生成的图片、绑定的音色保留；不删除资产，只调整本集归属</li><li>手动上传的资产不受影响；只影响第' + cfg.ep + "集，其他集不变</li></ul>" +
-      '<div class="rp-acts"><span class="rp-sum">第' + cfg.ep + '集 · 消耗 <b class="rp-cost">' + COST + " 积分</b></span>" +
-        '<button type="button" class="btn" data-rp="close-setup">取消</button><button type="button" class="btn purple" data-rp="start">开始解析</button></div>';
+      (empty
+        ? '<ul class="rp-rules"><li>解析结果直接写入资产库，作为第' + cfg.ep + "集的 V1</li><li>之后再重新解析本集，会生成新版本供对比切换</li><li>多个空集可在资产库提示条「全部重新解析」一起解析</li></ul>" +
+          '<div class="rp-acts"><span class="rp-sum">第' + cfg.ep + "集 · 空集重新解析</span>"
+        : '<ul class="rp-rules"><li>解析结果作为新版本保存，不会直接改动资产库</li><li>切换版本时，已生成的图片、绑定的音色保留；不删除资产，只调整本集归属</li><li>手动上传的资产不受影响；只影响第' + cfg.ep + "集，其他集不变</li></ul>" +
+          '<div class="rp-acts"><span class="rp-sum">第' + cfg.ep + '集 · 消耗 <b class="rp-cost">' + COST + " 积分</b></span>") +
+        '<button type="button" class="btn" data-rp="close-setup">取消</button><button type="button" class="btn purple" data-rp="' + (empty ? "reparse-empty" : "start") + '" data-v="' + cfg.ep + '">开始解析</button></div>';
   }
 
   function start() {
     ensureVersions(cfg.ep);
-    run = { status: "running", progress: 0, ep: cfg.ep, timer: 0, startedAt: Date.now(), duration: DUR };
+    run = { status: "running", kind: "single", eps: [cfg.ep], progress: 0, ep: cfg.ep, timer: 0, startedAt: Date.now(), duration: DUR };
     paintEntry();
     paintSetup();
     persistRun();
     resumeTimer();
     ReplicaUI.toast("已扣除 " + COST + " 积分，开始重新解析第" + cfg.ep + "集");
+  }
+  function startEmpty(eps) {
+    eps = eps.filter(isEmptyEp);
+    if (run || !eps.length) return;
+    run = { status: "running", kind: "empty", eps: eps, progress: 0, ep: eps[0], timer: 0, startedAt: Date.now(), duration: DUR };
+    closeSetup();
+    paintEntry();
+    paintNotices();
+    persistRun();
+    resumeTimer();
+    ReplicaUI.toast("开始重新解析" + epsLabel(eps) + "，完成后直接写入资产库");
   }
 
   /* ---------- 弹窗：版本记录与对比 ---------- */
@@ -551,6 +615,7 @@
     if (!t || t.disabled) return;
     var act = t.dataset.rp;
     if (act === "reparse-ep") { openSetup(Number(t.dataset.v)); return; }
+    if (act === "reparse-empty") { startEmpty(String(t.dataset.v).split(",").map(Number)); return; }
     if (act === "versions") { openVersions(Number(t.dataset.v)); return; }
     if (act === "upload") { $("upload-asset").click(); return; }
     if (act === "close-setup") { closeSetup(); return; }
@@ -558,8 +623,9 @@
     if (act === "start") { start(); return; }
     if (act === "cancel-run") {
       if (run && run.timer) clearInterval(run.timer);
-      run = null; persistRun(); paintEntry(); closeSetup();
-      ReplicaUI.toast("已取消重新解析，" + COST + " 积分已退回，资产库没有变化");
+      var wasEmpty = run && run.kind === "empty";
+      run = null; persistRun(); paintEntry(); paintNotices(); closeSetup();
+      ReplicaUI.toast(wasEmpty ? "已取消空集重新解析，资产库没有变化" : "已取消重新解析，" + COST + " 积分已退回，资产库没有变化");
       return;
     }
     if (act === "close-review") { closeVersions(); return; }

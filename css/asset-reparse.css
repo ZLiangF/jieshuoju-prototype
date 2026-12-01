@@ -71,6 +71,7 @@
   cursor: pointer;
 }
 .rp-empty-notice button:hover { background: rgba(255,176,46,.14); }
+.rp-empty-notice button:disabled { cursor: default; opacity: .7; background: transparent; }
 .rp-version-bar {
   display: flex;
   align-items: center;
