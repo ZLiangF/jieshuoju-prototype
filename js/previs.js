@@ -1,34 +1,30 @@
 /* 白模预演（WAND-Vega-Previs-1.0）独立弹窗：
- * - 左：本片段的白模版本树（缩进 = 基于哪个版本改出来），每个版本记下所用的提示词版本
- * - 中：播放白模；描述修改生成新版本；参考生成成片；引用到片段
- * - 右：档位、提示词（每次修改都存为 P1、P2… 可查看和载入）、参考图、Blender 工程
- * 白模不进视频时间轴，只出现在资产库「白模」里，可拖到编辑区作为参考视频
+ * - 左：版本历史（本片段 + 其他片段的白模），可设为 / 替换片段引用的白模
+ * - 中：播放选中的白模；导出 Blender 工程、下载 MP4
+ * - 右：按 Flash / Pro / Lite 三档生成白模（直接引用分镜提示词，不可修改）
+ * 白模不进视频时间轴，只出现在资产库「白模」里；用户自己引用到片段后，用中控台的「生成视频」参考白模出片
  */
 (function () {
   var B = window.WorkspaceBridge;
   if (!B) return;
 
   var TIERS = {
-    flash: { name: "Flash", eta: "3–5 分钟", blender: true },
-    pro: { name: "Pro", eta: "5–10 分钟", blender: true },
-    lite: { name: "Lite", eta: "约 2 分钟", blender: false }
+    flash: { name: "Flash", eta: "3–5 分钟", blender: true, sub: "短剧推荐 · 快速定站位、走位和运镜" },
+    pro: { name: "Pro", eta: "5–10 分钟", blender: true, sub: "复杂场景、精细打磨" },
+    lite: { name: "Lite", eta: "约 2 分钟", blender: false, sub: "小空间对话、人物少" }
   };
   var COLOR_NAMES = {
     "#f5b83d": "亮黄", "#ff6f91": "粉红", "#4fc3f7": "天蓝", "#8bd17c": "草绿",
     "#c792ea": "浅紫", "#ff9f5a": "橙色", "#5ad1c8": "青绿"
   };
-  var MAX_REFS = 6;
   var MAX_DUR = 60;
   var MIN_SEG = 1;
-  var EDIT_RATE = 0.6;
   var APPENDIX = "请以参考视频1作为主体站位、整体位移路径、进出场、机位、运镜、切镜和位移时序的参考，画面内容按文字描述重新生成。参考视频里的简化占位体只表示位置与体量，成片里每一个都重建为完整真人；参考视频不提供身体动作、姿态或表演。最终画面是全新的真实影像，不是把参考视频重新上色，也不是视频编辑。画面里不出现任何圆柱、胶囊、圆点、色块、木棍、占位标记或白模材质。";
   var CUBE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 13.6 5v6L8 14.2 2.4 11V5Z M2.4 5 8 8.2 13.6 5 M8 8.2v6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
-  var CAMERA = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h2.2l1-1.6h4.6l1 1.6h2.2v6.8h-11z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8.7" r="2.1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+  var LOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
 
   var cfgs = {};
-  var prompts = {};
-  var sheets = {};
-  var ui = { open: false, shotId: null, sel: null, job: null, playing: false, playFrom: 0, raf: 0, seg: 0, lastShot: null, plist: false, viewPrompt: null, sheetVer: null, sheetShot: null, historyOpen: false, expanded: {} };
+  var ui = { open: false, shotId: null, sel: null, job: null, playing: false, playFrom: 0, raf: 0, seg: 0, lastShot: null, others: false, historyOpen: false, expanded: {} };
 
   function $(s, r) { return (r || document).querySelector(s); }
   function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
@@ -65,6 +61,11 @@
       .replace(/\{p:([^}]+)\}/g, function (_, id) { var p = B.propById(id); return p ? p.name : id; })
       .replace(/\{t:[^}]+\}/g, "")
       .trim();
+  }
+  function storyText(shot) {
+    return String(shot.prompt || "").split("\n").map(function (line) {
+      return names(line.replace(/\{t:([\d.]+)\}/g, "（$1 秒）"));
+    }).filter(Boolean).join("\n");
   }
   function charsOf(shot) { return (shot.refs || []).map(B.charById).filter(Boolean); }
   function propsOf(shot) { return (shot.refs || []).map(B.propById).filter(Boolean); }
@@ -113,23 +114,16 @@
       };
     });
   }
-  function refCandidates(shot) {
-    return scenesOf(shot).filter(function (s) { return s.image; }).map(function (s) {
-      return { id: "s:" + s.key, kind: "场景", name: s.name, image: s.image };
-    }).concat(charsOf(shot).filter(function (c) { return c.image; }).map(function (c) {
-      return { id: "c:" + c.id, kind: "角色", name: c.name, image: c.image };
-    }), propsOf(shot).filter(function (p) { return p.image; }).map(function (p) {
-      return { id: "p:" + p.id, kind: "道具", name: p.name, image: p.image };
-    }));
+  function refImages(shot) {
+    return scenesOf(shot).filter(function (s) { return s.image; }).map(function (s) { return "s:" + s.key; })
+      .concat(charsOf(shot).filter(function (c) { return c.image; }).map(function (c) { return "c:" + c.id; }))
+      .slice(0, 6);
   }
   function canvasText() { return B.ratio() === "16:9" ? "横屏 1280×720" : "竖屏 720×1280"; }
 
-  function buildPrevisPrompt(shot, mode) {
+  /* 分镜提示词 → WAND 结构化白模提示词（后台转写，用户只看到分镜原文） */
+  function buildPrevisPrompt(shot) {
     var segs = segmentsOf(shot);
-    if (mode === "simple") {
-      return scenesOf(shot).map(function (s) { return s.name; }).join("、") + "，约 " + shot.duration + " 秒。" +
-        segs.map(function (s) { return fmt(s.start) + "–" + fmt(s.end) + "s " + [s.pose, s.action].filter(Boolean).join("，"); }).join("；") + "。";
-    }
     var chars = charsOf(shot);
     var stand = lineAfter(shot, "人物站位锚定：");
     var lines = [
@@ -185,139 +179,6 @@
     lines.push("参考视频里所有占位体都是人物，必须全部替换为真实人体；映射里的颜色只是占位标记色，成片衣着以本提示词为准。");
     return lines.join("\n");
   }
-
-  /* ---------- 提示词版本 ---------- */
-
-  function promptsOf(shot) {
-    if (!prompts[shot.id]) prompts[shot.id] = [];
-    return prompts[shot.id];
-  }
-  function savePrompt(shot, text, mode, source, createdAt) {
-    var list = promptsOf(shot);
-    var p = { id: "P" + (list.length + 1), text: text, mode: mode, source: source, createdAt: createdAt || Date.now() };
-    list.push(p);
-    return p;
-  }
-  function promptById(shot, id) {
-    return promptsOf(shot).find(function (p) { return p.id === id; }) || null;
-  }
-  function cfgOf(shot) {
-    if (!cfgs[shot.id]) {
-      var list = promptsOf(shot);
-      var p = list[list.length - 1] || savePrompt(shot, buildPrevisPrompt(shot, "struct"), "struct", "从分镜自动转写");
-      cfgs[shot.id] = {
-        tier: "flash",
-        mode: p.mode,
-        prompt: p.text,
-        promptVer: p.id,
-        source: null,
-        refs: refCandidates(shot).filter(function (r) { return r.kind !== "道具"; }).slice(0, MAX_REFS).map(function (r) { return r.id; }),
-        blender: "none",
-        draft: "",
-        attach: false
-      };
-    }
-    return cfgs[shot.id];
-  }
-  function promptDirty(shot) {
-    var cfg = cfgOf(shot);
-    var p = promptById(shot, cfg.promptVer);
-    return !p || p.text !== cfg.prompt;
-  }
-  function commitPrompt(shot) {
-    var cfg = cfgOf(shot);
-    if (!promptDirty(shot)) return promptById(shot, cfg.promptVer);
-    var p = savePrompt(shot, cfg.prompt, cfg.mode, cfg.source || "手动编辑");
-    cfg.promptVer = p.id;
-    cfg.source = null;
-    return p;
-  }
-  function loadPrompt(shot, id) {
-    var cfg = cfgOf(shot);
-    var p = promptById(shot, id);
-    if (!p) return;
-    cfg.prompt = p.text;
-    cfg.mode = p.mode;
-    cfg.promptVer = p.id;
-    cfg.source = null;
-  }
-  function promptUsers(shot, id) {
-    return previsList(shot.id).filter(function (v) { return v.promptVer === id; }).map(function (v) { return v.label.replace("白模 ", ""); }).reverse();
-  }
-
-  function previsList(shotId) { return B.versions(shotId).filter(function (v) { return v.kind === "previs"; }); }
-  function verById(shotId, id) { return B.versions(shotId).find(function (v) { return v.id === id; }) || null; }
-  function prevShot(shot) {
-    var list = B.shots();
-    var i = list.findIndex(function (s) { return s.id === shot.id; });
-    return i > 0 ? list[i - 1] : null;
-  }
-  function lastUsablePrevis(shot) {
-    return shot ? previsList(shot.id).find(function (v) { return TIERS[v.tier].blender; }) : null;
-  }
-  function editCost(shot, ver) {
-    var m = tierModel(ver.tier);
-    return Math.ceil(m.rate * shot.duration * EDIT_RATE);
-  }
-  function durationIssue(shot) {
-    if (shot.duration > MAX_DUR) return "片段 " + shot.duration + "s，白模单次最长 " + MAX_DUR + "s";
-    var short = segmentsOf(shot).filter(function (s) { return s.end - s.start < MIN_SEG; }).length;
-    return short ? short + " 个分镜不足 1 秒" : "";
-  }
-
-  function nextLabel(shot) { return "白模 v" + (previsList(shot.id).length + 1); }
-  function curShot() { return shotById(ui.shotId) || B.shot(); }
-  function selVer(shot) { return ui.sel ? verById(shot.id, ui.sel) : null; }
-
-  /* ---------- 生成 / 修改 ---------- */
-
-  function startJob(shot, opts) {
-    if (ui.job) { toast("上一个白模还在生成，请稍候"); return false; }
-    if (!B.spend(opts.cost)) return false;
-    setPlaying(false);
-    ui.job = { shotId: shot.id, label: opts.label, base: opts.base, tier: opts.tier };
-    ui.sel = null;
-    render();
-    toast("已提交 " + opts.label + " · " + opts.cost + " 积分（实际约 " + TIERS[opts.tier].eta + "）");
-    setTimeout(function () {
-      var entry = B.addVersion(shot.id, {
-        kind: "previs", model: tierModel(opts.tier).id, resolution: "", station: false, label: opts.label, silent: true,
-        meta: { tier: opts.tier, base: opts.base, note: opts.note, attach: !!opts.attach, prompt: opts.prompt, promptVer: opts.promptVer, refs: opts.refs, blender: opts.blender }
-      });
-      ui.job = null;
-      if (ui.shotId === shot.id) ui.sel = entry.id;
-      B.rerender();
-      render();
-      toast(opts.label + " 已生成，已放入资产库「白模」");
-    }, opts.delay || 2600);
-    return true;
-  }
-
-  function generate(shot) {
-    var cfg = cfgOf(shot);
-    var issue = durationIssue(shot);
-    if (issue) { toast(issue); return; }
-    var p = commitPrompt(shot);
-    var m = tierModel(cfg.tier);
-    startJob(shot, {
-      cost: Math.ceil(m.rate * shot.duration), label: nextLabel(shot), tier: cfg.tier, base: null,
-      note: "按提示词 " + p.id + " 生成", prompt: p.text, promptVer: p.id, refs: cfg.refs.slice(), blender: cfg.blender
-    });
-  }
-
-  function edit(shot, base) {
-    var cfg = cfgOf(shot);
-    var input = $("#pv-draft");
-    if (input) cfg.draft = input.value;
-    var text = cfg.draft.trim();
-    if (!text) { toast("先说说要改哪里"); if (input) input.focus(); return; }
-    var ok = startJob(shot, {
-      cost: editCost(shot, base), label: nextLabel(shot), tier: base.tier, base: base.id, delay: 2200,
-      note: text, attach: cfg.attach, prompt: base.prompt, promptVer: base.promptVer, refs: base.refs, blender: base.blender
-    });
-    if (ok) { cfg.draft = ""; cfg.attach = false; }
-  }
-
   function mappingOf(shot) {
     return pawnsOf(shot).map(function (p) {
       var c = B.charById(p.id);
@@ -325,33 +186,84 @@
     });
   }
 
-  function generateFromRef(shotId, key, model, resolution) {
-    var target = B.shots().find(function (s) { return s.id === shotId; });
+  /* ---------- 版本 ---------- */
+
+  function cfgOf(shot) {
+    if (!cfgs[shot.id]) cfgs[shot.id] = { tier: "flash" };
+    return cfgs[shot.id];
+  }
+  function previsList(shotId) { return B.versions(shotId).filter(function (v) { return v.kind === "previs"; }); }
+  function verById(shotId, id) { return B.versions(shotId).find(function (v) { return v.id === id; }) || null; }
+  function byKey(key) {
+    if (!key) return null;
     var p = key.split("/");
-    var src = B.shots().find(function (s) { return s.id === p[0]; });
-    var ver = src && verById(src.id, p[1]);
-    if (!target || !ver) { toast("引用的白模版本已不存在"); return false; }
-    var same = src.id === target.id;
-    var label = same ? ver.label : B.segCode(src) + " " + ver.label;
+    var shot = shotById(p[0]);
+    var ver = shot && verById(shot.id, p[1]);
+    return ver ? { key: key, shot: shot, ver: ver } : null;
+  }
+  function keyName(item, shot) {
+    return (item.shot.id === shot.id ? "" : B.segCode(item.shot) + " ") + item.ver.label;
+  }
+  function durationIssue(shot) {
+    if (shot.duration > MAX_DUR) return "片段 " + shot.duration + "s，白模单次最长 " + MAX_DUR + "s";
+    var short = segmentsOf(shot).filter(function (s) { return s.end - s.start < MIN_SEG; }).length;
+    return short ? short + " 个分镜不足 1 秒" : "";
+  }
+  function nextLabel(shot) { return "白模 v" + (previsList(shot.id).length + 1); }
+  function curShot() { return shotById(ui.shotId) || B.shot(); }
+  function selItem(shot) { return byKey(ui.sel) || null; }
+
+  /* ---------- 生成白模 / 参考白模生成视频 ---------- */
+
+  function generate(shot) {
+    var cfg = cfgOf(shot);
+    var issue = durationIssue(shot);
+    if (issue) { toast(issue); return; }
+    if (ui.job) { toast("上一个白模还在生成，请稍候"); return; }
+    var m = tierModel(cfg.tier);
+    var cost = Math.ceil(m.rate * shot.duration);
+    if (!B.spend(cost)) return;
+    var label = nextLabel(shot);
+    var tier = cfg.tier;
+    setPlaying(false);
+    ui.job = { shotId: shot.id, label: label, tier: tier };
+    ui.sel = null;
+    render();
+    toast("已提交 " + label + " · " + TIERS[tier].name + " · " + cost + " 积分（实际约 " + TIERS[tier].eta + "）");
+    setTimeout(function () {
+      var entry = B.addVersion(shot.id, {
+        kind: "previs", model: m.id, resolution: "", station: false, label: label, silent: true,
+        meta: { tier: tier, note: "引用分镜提示词生成", prompt: buildPrevisPrompt(shot), refs: refImages(shot) }
+      });
+      ui.job = null;
+      if (ui.shotId === shot.id) ui.sel = shot.id + "/" + entry.id;
+      B.rerender();
+      render();
+      toast(label + " 已生成，已放入资产库「白模」，引用到片段后即可参考生成视频");
+    }, 2600);
+  }
+
+  function generateFromRef(shotId, key, model, resolution) {
+    var target = shotById(shotId);
+    var item = byKey(key);
+    if (!target || !item) { toast("引用的白模版本已不存在"); return false; }
+    var same = item.shot.id === target.id;
+    var label = keyName(item, target);
     return B.runJob(shotId, {
       cost: model.cost,
-      label: "参考 " + label + " 生成成片中…",
+      label: "参考 " + label + " 生成视频中 · " + model.name,
       delay: 2400,
       video: {
         kind: "final", model: model.id, resolution: resolution, station: false,
-        meta: { previs: same ? ver.id : null, previsLabel: label, finalPrompt: buildFinalPrompt(target, ver, mappingOf(target)) + "\n\n" + APPENDIX }
+        meta: { previs: same ? item.ver.id : null, previsLabel: label, finalPrompt: buildFinalPrompt(target, item.ver, mappingOf(target)) + "\n\n" + APPENDIX }
       },
-      done: function () { toast("已参考 " + label + " 生成成片"); }
+      done: function (entry) { toast(entry.label + " 生成完成 · 参考 " + label); }
     });
   }
 
-  function sheetOf(shot, ver) {
-    if (!sheets[ver.id]) {
-      var mapping = mappingOf(shot);
-      var first = B.models().find(function (m) { return m.refVideo; });
-      sheets[ver.id] = { mapping: mapping, model: first ? first.id : null, resolution: "720P", prompt: buildFinalPrompt(shot, ver, mapping), showPrompt: false, dirty: false };
-    }
-    return sheets[ver.id];
+  function exportBlend(item) {
+    if (!TIERS[item.ver.tier].blender) { toast("Lite 档只输出白模视频，没有 Blender 工程，可用 Flash / Pro 重新生成"); return; }
+    toast("已导出 " + B.segCode(item.shot) + "_" + item.ver.label.replace(" ", "") + ".blend（含场景、人偶、相机和动画）");
   }
 
   /* ---------- 弹窗 ---------- */
@@ -369,12 +281,14 @@
     return el;
   }
   function open(shotId, verId) {
+    var id = shotId || B.shot().id;
+    if (B.shot().id !== id) B.select(id);
     ui.open = true;
-    ui.shotId = shotId || B.shot().id;
-    var list = previsList(ui.shotId);
-    ui.sel = verId || (list[0] ? list[0].id : null);
-    ui.plist = false;
-    ui.viewPrompt = null;
+    ui.shotId = id;
+    var list = previsList(id);
+    var selKey = verId ? (verId.indexOf("/") > -1 ? verId : id + "/" + verId) : null;
+    ui.sel = selKey || (list[0] ? id + "/" + list[0].id : null);
+    if (selKey && selKey.split("/")[0] !== id) ui.others = true;
     studioEl().hidden = false;
     render();
   }
@@ -394,7 +308,7 @@
         '<select class="pv-shot-select" data-pv-input="shot" aria-label="切换片段">' + B.shots().map(function (s) {
           return '<option value="' + s.id + '"' + (s.id === shot.id ? " selected" : "") + ">" + esc(B.segCode(s) + " " + (s.title || "片段 " + s.no)) + "</option>";
         }).join("") + "</select>" +
-        '<small>' + shot.duration + "s · " + segs.length + " 个分镜 · " + charsOf(shot).length + " 名主体 · 先用几何人偶定站位、走位和运镜，满意后参考生成成片</small>" +
+        "<small>" + shot.duration + "s · " + segs.length + " 个分镜 · " + charsOf(shot).length + " 名主体 · 先用几何人偶定站位、走位和运镜，生成后在资产库「白模」里引用到片段</small>" +
         '<button type="button" class="pv-close" data-pv="close" aria-label="关闭">×</button>' +
       "</header>" +
       '<div class="pv-studio-body">' +
@@ -404,165 +318,123 @@
       "</div>";
   }
 
-  /* 左栏：版本树 */
-  function versionsHtml(shot) {
-    var list = previsList(shot.id);
-    var byId = {};
-    list.forEach(function (v) { byId[v.id] = v; });
-    var kids = {};
-    var roots = [];
-    list.slice().sort(function (a, b) { return a.createdAt - b.createdAt; }).forEach(function (v) {
-      if (v.base && byId[v.base]) (kids[v.base] = kids[v.base] || []).push(v);
-      else roots.push(v);
-    });
-    var refKey = B.shot().previsRef;
-    function node(v, depth) {
-      var finals = B.versions(shot.id).filter(function (x) { return x.previs === v.id; }).length;
-      var on = ui.sel === v.id;
-      return '<button type="button" class="pv-vnode' + (on ? " on" : "") + '" data-pv="sel" data-v="' + v.id + '" style="--depth:' + depth + '">' +
-          '<span class="pv-vnode-top"><b>' + esc(v.label.replace("白模 ", "")) + "</b>" +
-            '<em class="pv-chip">' + esc(v.promptVer || "—") + "</em>" +
-            "<small>" + TIERS[v.tier].name + " · " + ago(v.createdAt) + "</small></span>" +
-          '<span class="pv-vnode-note">' + esc(v.base ? "改：" + v.note : v.note) + (v.attach ? " · 附截图" : "") + "</span>" +
-          ((finals || refKey === shot.id + "/" + v.id) ? '<span class="pv-vnode-tags">' + (finals ? "<i>成片 " + finals + "</i>" : "") + (refKey === shot.id + "/" + v.id ? "<i>已引用</i>" : "") + "</span>" : "") +
-        "</button>" + (kids[v.id] || []).map(function (c) { return node(c, depth + 1); }).join("");
-    }
-    var job = ui.job && ui.job.shotId === shot.id
-      ? '<div class="pv-vnode is-job" style="--depth:0"><span class="pv-vnode-top"><b>' + esc(ui.job.label.replace("白模 ", "")) + '</b><small>生成中…</small></span><span class="pv-vnode-note">' + (ui.job.base ? "基于 " + esc(verById(shot.id, ui.job.base).label.replace("白模 ", "")) + " 修改" : TIERS[ui.job.tier].name + " · 新生成") + "</span></div>"
-      : "";
-    return '<div class="pv-col-head"><b>版本</b><small>' + list.length + ' 个</small><button type="button" class="pv-link" data-pv="new">+ 新白模</button></div>' +
-      '<p class="pv-col-tip">缩进表示基于哪个版本改出来；标签是所用的提示词版本</p>' +
-      '<div class="pv-vlist">' + job + (roots.length ? roots.map(function (v) { return node(v, 0); }).join("") : (job ? "" : '<p class="pv-empty">还没有白模，在右侧确认设置后生成</p>')) + "</div>";
+  /* 左栏：版本历史 */
+  function vcard(item, shot) {
+    var refKey = shot.previsRef;
+    var isRef = refKey === item.key;
+    var on = ui.sel === item.key;
+    var tier = TIERS[item.ver.tier];
+    var finals = B.versions(item.shot.id).filter(function (x) { return x.previs === item.ver.id; }).length;
+    return '<div class="pv-vnode' + (on ? " on" : "") + (isRef ? " is-ref" : "") + '" role="button" tabindex="0" data-pv="sel" data-key="' + esc(item.key) + '" title="点击预览">' +
+        '<span class="pv-vthumb">' + thumbHtml(item.shot) + "</span>" +
+        '<span class="pv-vbody">' +
+          '<span class="pv-vnode-top"><b>' + esc(keyName(item, shot).replace("白模 ", "")) + "</b>" +
+            '<em class="pv-chip tier-' + item.ver.tier + '">' + tier.name + "</em>" +
+            "<small>" + ago(item.ver.createdAt) + "</small></span>" +
+          '<span class="pv-vnode-tags">' +
+            (isRef ? '<i class="ref">当前引用</i>' : "") +
+            (finals ? "<i>成片 " + finals + "</i>" : "") +
+            "<i class=\"" + (tier.blender ? "" : "muted") + "\">" + (tier.blender ? "含 .blend" : "仅视频") + "</i>" +
+          "</span>" +
+          '<span class="pv-vnode-acts">' +
+            (isRef ? '<button type="button" disabled>已引用</button>'
+              : '<button type="button" data-pv="use-ref" data-key="' + esc(item.key) + '">' + (refKey && byKey(refKey) ? "替换引用" : "设为引用") + "</button>") +
+          "</span>" +
+        "</span>" +
+      "</div>";
   }
-
-  /* 中栏：预览 + 修改 + 去向 */
-  function mainHtml(shot) {
-    var ver = selVer(shot);
-    var land = B.ratio() === "16:9";
-    if (ui.job && ui.job.shotId === shot.id && !ver) {
-      return '<div class="pv-stage-wrap"><div class="pv-frame' + (land ? " is-land" : "") + '"><div class="pv-loading"><i class="pv-spin"></i><b>' + esc(ui.job.label) + " 生成中</b><small>" + TIERS[ui.job.tier].name + " · 实际约 " + TIERS[ui.job.tier].eta + "，可以先关闭弹窗，生成完会放入资产库</small></div></div></div>";
-    }
-    if (!ver) {
-      return '<div class="pv-stage-wrap"><div class="pv-frame is-empty' + (land ? " is-land" : "") + '"><div class="pv-loading">' + CUBE + "<b>新白模</b><small>右侧确认档位、提示词和参考图后点「生成白模」</small></div></div></div>";
-    }
-    var cfg = cfgOf(shot);
-    var refKey = shot.id + "/" + ver.id;
-    var target = B.shot();
-    var refd = target.previsRef === refKey;
-    return '<div class="pv-stage-wrap"><div class="pv-frame' + (land ? " is-land" : "") + '">' + stageHtml(shot, ver) + "</div></div>" +
-      '<div class="pv-composer">' +
-        '<span class="pv-composer-label">基于 ' + esc(ver.label.replace("白模 ", "")) + " 修改</span>" +
-        '<input id="pv-draft" data-pv-input="draft" value="' + esc(cfg.draft) + '" placeholder="说说要改哪里，如：0–3 秒人物转向左边、分镜 2 机位再低一点" autocomplete="off">' +
-        '<button type="button" class="pv-icon' + (cfg.attach ? " on" : "") + '" data-pv="attach" title="附带当前帧截图，指给模型看要改的位置" aria-pressed="' + cfg.attach + '">' + CAMERA + "</button>" +
-        '<button type="button" class="pv-send" data-pv="send"' + (ui.job ? " disabled" : "") + ">修改 ✦" + editCost(shot, ver) + "</button>" +
-      "</div>" +
-      '<div class="pv-acts">' +
-        '<button type="button" class="pv-btn primary" data-pv="refgen">✦ 参考此白模生成成片</button>' +
-        '<button type="button" class="pv-btn" data-pv="use-ref"' + (refd ? " disabled" : "") + ">" + (refd ? "已引用到 " + esc(B.segCode(target)) : "引用到 " + esc(B.segCode(target)) + " 编辑区") + "</button>" +
-        '<button type="button" class="pv-btn" data-pv="use-prompt">载入提示词 ' + esc(ver.promptVer || "") + "</button>" +
-        '<button type="button" class="pv-btn" data-pv="dl">下载产物</button>' +
+  function versionsHtml(shot) {
+    var mine = previsList(shot.id).map(function (v) { return { key: shot.id + "/" + v.id, shot: shot, ver: v }; });
+    var others = [];
+    B.shots().forEach(function (s) {
+      if (s.id === shot.id) return;
+      previsList(s.id).forEach(function (v) { others.push({ key: s.id + "/" + v.id, shot: s, ver: v }); });
+    });
+    var ref = byKey(shot.previsRef);
+    var job = ui.job && ui.job.shotId === shot.id
+      ? '<div class="pv-vnode is-job"><span class="pv-vthumb"><i class="pv-spin sm"></i></span><span class="pv-vbody"><span class="pv-vnode-top"><b>' + esc(ui.job.label.replace("白模 ", "")) + '</b><em class="pv-chip tier-' + ui.job.tier + '">' + TIERS[ui.job.tier].name + "</em><small>生成中…</small></span></span></div>"
+      : "";
+    return '<div class="pv-col-head"><b>版本历史</b><small>' + mine.length + " 个</small></div>" +
+      '<p class="pv-col-tip">' + (ref ? "当前片段引用 <b>" + esc(keyName(ref, shot)) + "</b>，可换成其他版本" : "当前片段还没引用白模，点「设为引用」或在资产库里引用后，中控台生成视频时按白模站位和运镜出片") + "</p>" +
+      '<div class="pv-vlist">' + job +
+        (mine.length ? mine.map(function (it) { return vcard(it, shot); }).join("") : (job ? "" : '<p class="pv-empty">还没有白模，在右侧选档位后生成</p>')) +
+        (others.length ? '<button type="button" class="pv-group" data-pv="others">' + (ui.others ? "▾" : "▸") + " 其他片段的白模 <small>" + others.length + "</small></button>" +
+          (ui.others ? others.map(function (it) { return vcard(it, shot); }).join("") : "") : "") +
       "</div>";
   }
 
-  function stageHtml(shot, ver) {
-    var segs = segmentsOf(shot);
-    if (ui.lastShot !== shot.id || ui.seg >= segs.length) { ui.seg = 0; ui.lastShot = shot.id; }
-    var base = ver.base ? verById(shot.id, ver.base) : null;
+  /* 中栏：预览 + 导出 */
+  function mainHtml(shot) {
+    var item = selItem(shot);
+    var land = B.ratio() === "16:9";
+    if (ui.job && ui.job.shotId === shot.id && !item) {
+      return '<div class="pv-stage-wrap"><div class="pv-frame' + (land ? " is-land" : "") + '"><div class="pv-loading"><i class="pv-spin"></i><b>' + esc(ui.job.label) + " 生成中</b><small>" + TIERS[ui.job.tier].name + " · 实际约 " + TIERS[ui.job.tier].eta + "，可以先关闭弹窗，生成完会放入资产库</small></div></div></div>";
+    }
+    if (!item) {
+      return '<div class="pv-stage-wrap"><div class="pv-frame is-empty' + (land ? " is-land" : "") + '"><div class="pv-loading">' + CUBE + "<b>还没有白模</b><small>在右侧选择档位，直接引用分镜提示词生成</small></div></div></div>";
+    }
+    var blend = TIERS[item.ver.tier].blender;
+    return '<div class="pv-stage-wrap"><div class="pv-frame' + (land ? " is-land" : "") + '">' + stageHtml(item.shot, item.ver, shot) + "</div></div>" +
+      '<div class="pv-acts">' +
+        '<button type="button" class="pv-btn" data-pv="blend"' + (blend ? "" : ' disabled title="Lite 档只输出白模视频，没有 Blender 工程"') + ">导出 Blender 工程</button>" +
+        '<button type="button" class="pv-btn" data-pv="mp4">下载 MP4</button>' +
+        (blend ? "" : '<span class="pv-hint">Lite 档没有 Blender 工程，需要的话用 Flash / Pro 重新生成</span>') +
+      "</div>";
+  }
+
+  function stageHtml(src, ver, shot) {
+    var segs = segmentsOf(src);
+    if (ui.lastShot !== ver.id || ui.seg >= segs.length) { ui.seg = 0; ui.lastShot = ver.id; }
     var no = parseInt(ver.label.replace(/\D/g, ""), 10) || 1;
     return '<div class="pv-world' + (ui.playing ? " is-playing" : "") + '" id="pv-world">' +
         '<div class="pv-floor"></div>' +
         '<div class="pv-block" style="left:56%;top:50%;width:16%;height:15%"></div>' +
         '<div class="pv-block" style="left:8%;top:55%;width:22%;height:6%"></div>' +
         '<div class="pv-block" style="left:78%;top:53%;width:20%;height:9%"></div>' +
-        pawnsOf(shot).map(function (p, i) {
+        pawnsOf(src).map(function (p, i) {
           var shift = (no - 1) * 0.05 * (i % 2 ? -1 : 1);
           var top = 0.55 + (p.y - 0.6) * 0.55;
           return '<div class="pv-pawn' + (p.off ? " is-off" : "") + '" style="--c:' + p.color + ";left:" + ((p.x + shift) * 100).toFixed(1) + "%;top:" + (top * 100).toFixed(1) + '%"><i class="h"></i><i class="b"></i><i class="l"></i></div>';
         }).join("") +
       "</div>" +
-      '<div class="pv-meta"><b>' + esc(ver.label) + "</b> · " + TIERS[ver.tier].name + " · 提示词 " + esc(ver.promptVer || "—") + (base ? " · 基于 " + esc(base.label.replace("白模 ", "")) : "") + "</div>" +
+      '<div class="pv-meta"><b>' + esc((src.id === shot.id ? "" : B.segCode(src) + " ") + ver.label) + "</b> · " + TIERS[ver.tier].name + " · " + ago(ver.createdAt) + "</div>" +
       '<button type="button" class="pv-play" data-pv="play" aria-label="播放白模">' + (ui.playing ? "❚❚" : "▶") + "</button>" +
       '<div class="pv-dock">' +
         '<div class="pv-caption" id="pv-caption">' + esc(captionOf(segs, ui.seg)) + "</div>" +
         '<div class="pv-segs" id="pv-segs">' + segs.map(function (s, i) {
           return '<button type="button" class="pv-seg' + (i === ui.seg ? " on" : "") + '" data-pv="seek" data-i="' + i + '" style="flex:' + (s.end - s.start) + '">S' + pad(i + 1) + "</button>";
-        }).join("") + '<i class="pv-playhead" id="pv-playhead" style="left:' + (segs[ui.seg] ? segs[ui.seg].start / shot.duration * 100 : 0) + '%"></i></div>' +
-        '<div class="pv-legend">' + pawnsOf(shot).map(function (p) {
+        }).join("") + '<i class="pv-playhead" id="pv-playhead" style="left:' + (segs[ui.seg] ? segs[ui.seg].start / src.duration * 100 : 0) + '%"></i></div>' +
+        '<div class="pv-legend">' + pawnsOf(src).map(function (p) {
           return '<span><i class="pv-dot" style="--c:' + p.color + '"></i>' + esc(p.name) + "</span>";
         }).join("") + "</div>" +
       "</div>";
   }
 
-  /* 右栏：生成设置 */
+  /* 右栏：① 生成白模 ② 参考白模生成视频 */
   function setupHtml(shot) {
     var cfg = cfgOf(shot);
     var m = tierModel(cfg.tier);
     var issue = durationIssue(shot);
     var cost = Math.ceil(m.rate * shot.duration);
-    var prev = prevShot(shot);
-    var prevV = lastUsablePrevis(prev);
-    var blenderOk = TIERS[cfg.tier].blender;
     return '<div class="pv-setup-scroll">' +
-      '<section class="pv-sec"><div class="pv-sec-head">档位</div><div class="pv-tiers">' +
-        ["flash", "pro", "lite"].map(function (k) {
+      '<section class="pv-card">' +
+        '<div class="pv-card-head">生成白模</div>' +
+        '<div class="pv-tiers">' + ["flash", "pro", "lite"].map(function (k) {
           var tm = tierModel(k);
-          return '<button type="button" class="pv-tier' + (cfg.tier === k ? " on" : "") + '" data-pv="tier" data-tier="' + k + '"><b>' + TIERS[k].name + (k === "flash" ? "<em>推荐</em>" : "") + "</b><small>" + tm.rate + " 积分/秒 · " + (k === "lite" ? "仅视频" : "含 .blend") + "</small></button>";
-        }).join("") + "</div></section>" +
-      '<section class="pv-sec">' + promptSecHtml(shot) + "</section>" +
-      '<section class="pv-sec"><div class="pv-sec-head">参考图<small>' + cfg.refs.length + " / " + MAX_REFS + " · 建议至少 1 张场景图锁定空间</small></div>" +
-        '<div class="pv-refs">' + refCandidates(shot).map(function (r) {
-          return '<button type="button" class="pv-ref' + (cfg.refs.indexOf(r.id) > -1 ? " on" : "") + '" data-pv="ref" data-ref="' + esc(r.id) + '"><img src="' + esc(r.image) + '" alt=""><span><em>' + r.kind + "</em>" + esc(r.name) + "</span></button>";
-        }).join("") + "</div></section>" +
-      '<section class="pv-sec"><div class="pv-sec-head">Blender 工程<small>' + (blenderOk ? "在已有场景上继续搭，多片段空间保持一致" : "Lite 不能导入工程") + '</small></div><div class="pv-radios">' +
-        radio(cfg, "none", "不使用", "从零搭建场景", false) +
-        radio(cfg, "prev", "沿用上一片段的白模工程", prevV ? B.segCode(prev) + " · " + prevV.label : "上一片段还没有 Pro / Flash 白模", !blenderOk || !prevV) +
-        radio(cfg, "upload", "上传 .blend 文件", "已有场景或模型", !blenderOk) + "</div></section>" +
-      "</div>" +
-      '<footer class="pv-setup-foot">' +
-        (issue ? '<span class="warn">' + esc(issue) + "</span>" : "<span>" + shot.duration + " 秒 · " + TIERS[cfg.tier].name + " " + m.rate + " 积分/秒" + (promptDirty(shot) ? " · 生成时保存为 P" + (promptsOf(shot).length + 1) : "") + "</span>") +
-        '<button type="button" class="pv-btn primary" data-pv="generate"' + (ui.job || issue ? " disabled" : "") + ">" + (ui.job ? "生成中…" : "生成白模 ✦" + cost) + "</button>" +
-      "</footer>";
-  }
-
-  function promptSecHtml(shot) {
-    var cfg = cfgOf(shot);
-    var cur = promptById(shot, cfg.promptVer);
-    var dirty = promptDirty(shot);
-    var list = promptsOf(shot);
-    var html = '<div class="pv-sec-head">白模提示词' +
-        '<button type="button" class="pv-pver' + (ui.plist ? " on" : "") + '" data-pv="plist" title="提示词版本记录">' + esc(cur ? cur.id : "—") + (dirty ? " · 已修改" : "") + " · 共 " + list.length + " 版 ▾</button>" +
-        '<span class="pv-end pv-tabs"><button type="button" class="' + (cfg.mode === "struct" ? "on" : "") + '" data-pv="mode" data-mode="struct">结构化</button><button type="button" class="' + (cfg.mode === "simple" ? "on" : "") + '" data-pv="mode" data-mode="simple">简单</button></span>' +
+          return '<button type="button" class="pv-tier' + (cfg.tier === k ? " on" : "") + '" data-pv="tier" data-tier="' + k + '"><b>' + TIERS[k].name + (k === "flash" ? "<em>推荐</em>" : "") + "</b>" +
+            "<small>" + tm.rate + " 积分/秒 · " + TIERS[k].eta + "</small><small>" + (TIERS[k].blender ? "视频 + Blender 工程" : "仅视频，无工程") + "</small></button>";
+        }).join("") + "</div>" +
+        '<p class="pv-hint">' + esc(TIERS[cfg.tier].sub) + "</p>" +
+        '<div class="pv-sec-head">分镜提示词<span class="pv-lock">' + LOCK + "直接引用分镜 · 不可修改</span></div>" +
+        '<pre class="pv-story">' + esc(storyText(shot)) + "</pre>" +
+        '<p class="pv-hint">要改内容请回中控台修改分镜，白模会按最新分镜生成。</p>' +
+        '<div class="pv-card-foot">' +
+          (issue ? '<span class="warn">' + esc(issue) + "</span>" : "<span>" + shot.duration + " 秒 × " + m.rate + " 积分</span>") +
+          '<button type="button" class="pv-btn primary" data-pv="generate"' + (ui.job || issue ? " disabled" : "") + ">" + (ui.job ? "生成中…" : "生成白模 ✦" + cost) + "</button>" +
+        "</div>" +
+      "</section>" +
+      '<p class="pv-hint pv-next">生成后自动放进资产库「白模」，在资产库点「引用」或拖到编辑区，再用中控台的「生成视频」参考白模出片。</p>' +
       "</div>";
-    if (ui.plist) {
-      html += '<div class="pv-plist">' + list.slice().reverse().map(function (p) {
-        var users = promptUsers(shot, p.id);
-        var on = p.id === cfg.promptVer;
-        return '<div class="pv-pitem' + (on ? " on" : "") + '">' +
-            '<div class="pv-pitem-top"><b>' + p.id + "</b><span>" + esc(p.source) + "</span><small>" + ago(p.createdAt) + (users.length ? " · 用于 " + users.join("、") : " · 未使用") + "</small>" +
-              '<span class="pv-end"><button type="button" class="pv-link" data-pv="pview" data-p="' + p.id + '">' + (ui.viewPrompt === p.id ? "收起" : "查看") + "</button>" +
-              (on && !dirty ? '<em class="pv-cur">当前</em>' : '<button type="button" class="pv-link" data-pv="pload" data-p="' + p.id + '">载入</button>') + "</span></div>" +
-            (ui.viewPrompt === p.id ? '<pre class="pv-pre">' + esc(p.text) + "</pre>" : "") +
-          "</div>";
-      }).join("") + "</div>";
-    }
-    html += '<textarea class="pv-textarea" id="pv-prompt" data-pv-input="prompt" spellcheck="false">' + esc(cfg.prompt) + "</textarea>" +
-      '<div class="pv-pstatus" id="pv-pstatus">' + pstatusHtml(shot) + "</div>";
-    return html;
-  }
-  function pstatusHtml(shot) {
-    var cfg = cfgOf(shot);
-    var dirty = promptDirty(shot);
-    var users = promptUsers(shot, cfg.promptVer);
-    if (dirty) {
-      return '<span class="warn">基于 ' + cfg.promptVer + " 有未保存的修改</span>" +
-        '<span class="pv-end"><button type="button" class="pv-link" data-pv="prevert">撤销</button><button type="button" class="pv-link strong" data-pv="psave">保存为 P' + (promptsOf(shot).length + 1) + "</button></span>";
-    }
-    return "<span>" + cfg.promptVer + " 已保存" + (users.length ? " · 用于 " + users.join("、") : "") + '</span><span class="pv-end"><button type="button" class="pv-link" data-pv="regen-prompt">从分镜重新转写</button></span>';
-  }
-
-  function radio(cfg, value, label, sub, off) {
-    var checked = cfg.blender === value && !off;
-    return '<label class="pv-radio' + (off ? " is-off" : "") + '"><input type="radio" name="pv-blender" value="' + value + '"' + (checked ? " checked" : "") + (off ? " disabled" : "") + ' data-pv-input="blender">' + label + "<small>" + esc(sub) + "</small></label>";
   }
 
   function thumbHtml(shot) {
@@ -576,21 +448,21 @@
     return "S" + pad(i + 1) + " " + fmt(s.start) + "–" + fmt(s.end) + "s · " + [s.pose, s.action].filter(Boolean).join("；");
   }
 
-  function paintPlay(shot) {
+  function paintPlay(src) {
     var head = $("#pv-playhead");
     var cap = $("#pv-caption");
     var world = $("#pv-world");
     if (!head || !cap || !world) { ui.playing = false; return; }
-    var segs = segmentsOf(shot);
-    var t = Math.min(shot.duration, (performance.now() - ui.playFrom) / 1000);
+    var segs = segmentsOf(src);
+    var t = Math.min(src.duration, (performance.now() - ui.playFrom) / 1000);
     var i = segs.findIndex(function (s) { return t >= s.start && t < s.end; });
     if (i < 0) i = segs.length - 1;
     ui.seg = i;
-    head.style.left = (t / shot.duration * 100) + "%";
+    head.style.left = (t / src.duration * 100) + "%";
     cap.textContent = captionOf(segs, i);
     $$("#pv-segs .pv-seg").forEach(function (b, k) { b.classList.toggle("on", k === i); });
-    if (t >= shot.duration) { setPlaying(false); ui.seg = 0; return; }
-    if (ui.playing) ui.raf = requestAnimationFrame(function () { paintPlay(shot); });
+    if (t >= src.duration) { setPlaying(false); ui.seg = 0; return; }
+    if (ui.playing) ui.raf = requestAnimationFrame(function () { paintPlay(src); });
   }
   function setPlaying(on) {
     ui.playing = on;
@@ -600,74 +472,6 @@
     if (world) world.classList.toggle("is-playing", on);
     if (btn) btn.textContent = on ? "❚❚" : "▶";
   }
-
-  /* ---------- 参考白模生成成片 ---------- */
-
-  function sheetEl() {
-    var el = $("#pv-sheet");
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "pv-mask";
-      el.id = "pv-sheet";
-      el.hidden = true;
-      el.innerHTML = '<div class="pv-sheet" role="dialog" aria-modal="true" aria-label="参考白模生成成片"></div>';
-      document.body.appendChild(el);
-    }
-    return el;
-  }
-  function openRefGen(ver) {
-    ui.sheetVer = ver.id;
-    ui.sheetShot = ui.shotId;
-    sheetEl().hidden = false;
-    renderSheet();
-  }
-  function closeSheet() {
-    ui.sheetVer = null;
-    sheetEl().hidden = true;
-  }
-  function renderSheet() {
-    var shot = shotById(ui.sheetShot);
-    var ver = shot ? verById(shot.id, ui.sheetVer) : null;
-    if (!ver) { closeSheet(); return; }
-    var sh = sheetOf(shot, ver);
-    var chars = charsOf(shot);
-    var segs = segmentsOf(shot);
-    var dialogues = segs.filter(function (s) { return s.dialogue; });
-    var keepLines = dialogues.every(function (s) { return sh.prompt.indexOf("{" + s.dialogue.line + "}") > -1; });
-    var usedChars = sh.mapping.map(function (m) { return m.char; });
-    var unique = usedChars.every(function (id, i) { return usedChars.indexOf(id) === i; });
-    var withImage = sh.mapping.every(function (m) { var c = B.charById(m.char); return c && c.image; });
-    var model = B.models().find(function (x) { return x.id === sh.model; });
-    var resList = model && model.resolutions ? model.resolutions : ["480P", "720P", "1080P"];
-    $(".pv-sheet", sheetEl()).innerHTML =
-      '<header class="pv-sheet-head"><div><h3>参考 ' + esc(ver.label) + " 生成成片</h3><small>" + esc(shot.scene) + " · " + shot.duration + "s · 白模只提供站位、走位、机位和运镜，外观按角色参考图生成</small></div>" +
-        '<button type="button" class="pv-close" data-pv="close-sheet" aria-label="关闭">×</button></header>' +
-      '<div class="pv-sheet-body">' +
-        '<section class="pv-sec"><div class="pv-sec-head">白模主体对应<small>颜色只是占位标记，成片按这里的角色和服装生成</small></div><div class="pv-map">' +
-          sh.mapping.map(function (m, i) {
-            return '<div class="pv-map-row"><div class="pv-map-src"><i class="pv-dot" style="--c:' + m.color + '"></i>' + colorName(m.color) + "<small>" + esc(m.pos) + "</small></div>" +
-              '<select data-pv-input="map-char" data-i="' + i + '">' + chars.map(function (c) { return '<option value="' + c.id + '"' + (c.id === m.char ? " selected" : "") + ">" + esc(c.name) + "</option>"; }).join("") + "</select>" +
-              '<input data-pv-input="map-outfit" data-i="' + i + '" value="' + esc(m.outfit) + '" placeholder="服装：款式 + 颜色"></div>';
-          }).join("") + "</div></section>" +
-        '<section class="pv-sec"><div class="pv-sec-head">视频模型<small>只列支持参考视频的模型</small></div><div class="pv-models">' +
-          B.models().filter(function (m) { return !m.draft && !m.previs; }).map(function (m) {
-            return '<button type="button" class="pv-model' + (m.id === sh.model ? " on" : "") + '" data-pv="model" data-id="' + m.id + '"' + (m.refVideo ? "" : " disabled") + ">" + esc(m.name) + "<small>" + (m.refVideo ? "✦ " + m.cost : "不支持参考视频") + "</small></button>";
-          }).join("") + "</div>" +
-          '<div class="pv-seg-row">' + resList.map(function (r) { return '<button type="button" class="' + (r === sh.resolution ? "on" : "") + '" data-pv="res" data-res="' + r + '">' + r + "</button>"; }).join("") + "</div></section>" +
-        '<section class="pv-sec"><div class="pv-sec-head">成片提示词<small>已按原文案 + 白模交接文档自动扩写 · ' + sh.prompt.length + " 字" + (sh.dirty ? " · 已手动修改" : "") + '</small><span class="pv-end"><button type="button" class="pv-link" data-pv="toggle-prompt">' + (sh.showPrompt ? "收起" : "查看 / 编辑") + "</button></span></div>" +
-          (sh.showPrompt ? '<textarea class="pv-textarea" data-pv-input="final" spellcheck="false">' + esc(sh.prompt) + '</textarea><p class="pv-hint">提交时末尾自动拼接固定附录：' + esc(APPENDIX.slice(0, 60)) + "…</p>" : "") +
-        "</section>" +
-        '<div class="pv-checks">' +
-          check(keepLines, dialogues.length ? "台词逐字保留" : "本片段无台词") +
-          check(unique, unique ? "主体与角色一一对应" : "两个主体对应了同一角色") +
-          check(withImage, withImage ? "角色都有参考图" : "有角色缺参考图") +
-        "</div>" +
-      "</div>" +
-      '<footer class="pv-sheet-foot"><span>参考素材：@视频1 ' + esc(ver.label) + " + " + finalRefs(shot).length + " 张参考图</span><span class=\"pv-sp\"></span>" +
-        '<button type="button" class="pv-btn" data-pv="close-sheet">取消</button>' +
-        '<button type="button" class="pv-btn primary" data-pv="submit"' + (model ? "" : " disabled") + ">生成成片 ✦ " + (model ? model.cost : 0) + "</button></footer>";
-  }
-  function check(ok, text) { return '<span class="' + (ok ? "" : "warn") + '"><i>' + (ok ? "✓" : "!") + "</i>" + esc(text) + "</span>"; }
 
   /* ---------- 中控台的版本历史：只列视频版本，成片标出参考的白模 ---------- */
 
@@ -699,13 +503,13 @@
     drawerEl().innerHTML =
       '<header class="pv-history-head"><div><h3>版本历史</h3><small>' + esc(shot.scene) + " · " + esc(shot.title) + "</small></div>" +
         '<button type="button" class="pv-close" data-pv="close-history" aria-label="关闭">×</button></header>' +
-      '<p class="pv-history-tip">白模的版本在「白模预演」里查看；参考白模生成的成片会标出来源。</p>' +
+      '<p class="pv-history-tip">白模的版本在「白模预演」里查看；参考白模生成的视频会标出来源。</p>' +
       '<div class="pv-tree">' + (list.length ? list.map(function (v) {
         var on = cur && cur.id === v.id;
         var model = B.models().find(function (m) { return m.id === v.model; });
         var detail = v.finalPrompt;
         var kind = v.kind === "draft" ? { tag: "样片", cls: "draft" } : { tag: "成片", cls: "final" };
-        return '<div class="pv-node' + (on ? " on" : "") + '" style="--depth:0"><div class="pv-node-card">' +
+        return '<div class="pv-node' + (on ? " on" : "") + '"><div class="pv-node-card">' +
           '<div class="pv-node-top"><span class="pv-kind ' + kind.cls + '">' + kind.tag + "</span><b>" + esc(v.label) + "</b><small>" + esc((model ? model.name : "") + (v.resolution ? " · " + v.resolution : "")) + "</small>" + (on ? '<em class="pv-cur">当前</em>' : "") + "<time>" + ago(v.createdAt) + "</time></div>" +
           '<p class="pv-node-note">' + esc(v.previsLabel ? "参考 " + v.previsLabel + " 生成" : v.kind === "draft" ? "低成本预览" : "直接生成") + "</p>" +
           (ui.expanded[v.id] && detail ? '<pre class="pv-node-detail">' + esc(detail) + "</pre>" : "") +
@@ -720,7 +524,6 @@
   /* ---------- 交互 ---------- */
 
   document.addEventListener("click", function (e) {
-    if (e.target === $("#pv-sheet")) { closeSheet(); return; }
     if (e.target === $("#pv-studio")) { close(); return; }
     var t = e.target.closest("[data-pv]");
     if (!t || t.disabled) return;
@@ -731,207 +534,69 @@
     if (act === "h-previs") { closeHistory(); open(B.shot().id, t.dataset.v); return; }
     if (act === "h-detail") { ui.expanded[t.dataset.v] = !ui.expanded[t.dataset.v]; renderHistory(); return; }
 
-    if (act === "close-sheet") { closeSheet(); return; }
-    if (act === "toggle-prompt" || act === "model" || act === "res" || act === "submit") { sheetAction(act, t); return; }
-
     var shot = curShot();
     var cfg = cfgOf(shot);
-    var ver = selVer(shot);
     if (act === "close") { close(); return; }
-    if (act === "sel") { setPlaying(false); ui.sel = t.dataset.v; render(); return; }
-    if (act === "new") { setPlaying(false); ui.sel = null; render(); var ta = $("#pv-prompt"); if (ta) ta.focus(); return; }
-    if (act === "tier") { cfg.tier = t.dataset.tier; if (!TIERS[cfg.tier].blender) cfg.blender = "none"; render(); return; }
+    if (act === "sel") { setPlaying(false); ui.sel = t.dataset.key; render(); return; }
+    if (act === "others") { ui.others = !ui.others; render(); return; }
+    if (act === "use-ref") { B.setPrevisRef(t.dataset.key); render(); return; }
+    if (act === "tier") { cfg.tier = t.dataset.tier; render(); return; }
     if (act === "generate") { generate(shot); return; }
-    if (act === "ref") {
-      var at = cfg.refs.indexOf(t.dataset.ref);
-      if (at > -1) cfg.refs.splice(at, 1);
-      else if (cfg.refs.length >= MAX_REFS) { toast("最多 " + MAX_REFS + " 张参考图"); return; }
-      else cfg.refs.push(t.dataset.ref);
-      render();
-      return;
-    }
-
-    if (act === "plist") { ui.plist = !ui.plist; render(); return; }
-    if (act === "pview") { ui.viewPrompt = ui.viewPrompt === t.dataset.p ? null : t.dataset.p; render(); return; }
-    if (act === "pload") {
-      if (promptDirty(shot)) toast("未保存的修改已放弃，载入 " + t.dataset.p);
-      else toast("已载入提示词 " + t.dataset.p);
-      loadPrompt(shot, t.dataset.p);
-      render();
-      return;
-    }
-    if (act === "psave") { var p = commitPrompt(shot); render(); toast("已保存为提示词 " + p.id); return; }
-    if (act === "prevert") { loadPrompt(shot, cfg.promptVer); render(); return; }
-    if (act === "mode") {
-      if (cfg.mode === t.dataset.mode) return;
-      cfg.mode = t.dataset.mode;
-      cfg.prompt = buildPrevisPrompt(shot, cfg.mode);
-      cfg.source = cfg.mode === "simple" ? "简单模式转写" : "结构化转写";
-      render();
-      return;
-    }
-    if (act === "regen-prompt") {
-      cfg.prompt = buildPrevisPrompt(shot, cfg.mode);
-      cfg.source = "从分镜重新转写";
-      render();
-      toast(promptDirty(shot) ? "已按当前分镜重新转写，保存或生成时记为新版本" : "分镜没有变化，提示词一致");
-      return;
-    }
-
+    var item = selItem(shot);
+    if (!item) return;
     if (act === "play") {
       if (ui.playing) { setPlaying(false); return; }
-      var segs = segmentsOf(shot);
+      var segs = segmentsOf(item.shot);
       ui.playFrom = performance.now() - (segs[ui.seg] ? segs[ui.seg].start : 0) * 1000;
       setPlaying(true);
-      paintPlay(shot);
+      paintPlay(item.shot);
       return;
     }
     if (act === "seek") {
       setPlaying(false);
       ui.seg = Number(t.dataset.i);
-      var list = segmentsOf(shot);
+      var list = segmentsOf(item.shot);
       $("#pv-caption").textContent = captionOf(list, ui.seg);
-      $("#pv-playhead").style.left = (list[ui.seg].start / shot.duration * 100) + "%";
+      $("#pv-playhead").style.left = (list[ui.seg].start / item.shot.duration * 100) + "%";
       $$("#pv-segs .pv-seg").forEach(function (b, k) { b.classList.toggle("on", k === ui.seg); });
       return;
     }
-    if (!ver) return;
-    if (act === "attach") {
-      cfg.attach = !cfg.attach;
-      t.classList.toggle("on", cfg.attach);
-      t.setAttribute("aria-pressed", String(cfg.attach));
-      toast(cfg.attach ? "已附带当前帧（" + captionOf(segmentsOf(shot), ui.seg).split(" ·")[0] + "）截图" : "已取消附带截图");
-      return;
-    }
-    if (act === "send") { setPlaying(false); edit(shot, ver); return; }
-    if (act === "refgen") { setPlaying(false); openRefGen(ver); return; }
-    if (act === "use-ref") { B.setPrevisRef(shot.id + "/" + ver.id); render(); return; }
-    if (act === "use-prompt") {
-      if (!ver.promptVer) return;
-      loadPrompt(shot, ver.promptVer);
-      ui.plist = false;
-      render();
-      toast("已把 " + ver.promptVer + " 载入右侧，可修改后生成新白模");
-      return;
-    }
-    if (act === "dl") { toast("演示：下载 " + ver.label + " · MP4" + (TIERS[ver.tier].blender ? " / .blend" : "") + " / brief.md"); }
+    if (act === "blend") { exportBlend(item); return; }
+    if (act === "mp4") { toast("演示：下载 " + keyName(item, shot) + " · MP4"); }
   });
 
-  function sheetAction(act, t) {
-    var shot = shotById(ui.sheetShot);
-    var ver = verById(shot.id, ui.sheetVer);
-    var sh = sheetOf(shot, ver);
-    if (act === "toggle-prompt") { sh.showPrompt = !sh.showPrompt; renderSheet(); return; }
-    if (act === "model") {
-      sh.model = t.dataset.id;
-      var mm = B.models().find(function (x) { return x.id === sh.model; });
-      if (mm.resolutions && mm.resolutions.indexOf(sh.resolution) === -1) sh.resolution = mm.resolutions[0];
-      renderSheet();
-      return;
-    }
-    if (act === "res") { sh.resolution = t.dataset.res; renderSheet(); return; }
-    if (act === "submit") {
-      var model = B.models().find(function (x) { return x.id === sh.model; });
-      if (B.shot().id !== shot.id) B.select(shot.id);
-      var ok = B.runJob(shot.id, {
-        cost: model.cost,
-        label: "参考 " + ver.label + " 生成成片中 · " + model.name,
-        delay: 2400,
-        video: { kind: "final", model: model.id, resolution: sh.resolution, station: false, meta: { previs: ver.id, previsLabel: ver.label, finalPrompt: sh.prompt + "\n\n" + APPENDIX } },
-        done: function (entry) { toast(entry.label + " 生成完成 · 参考 " + ver.label); }
-      });
-      if (ok) { closeSheet(); close(); toast("成片已提交，在中控台时间轴查看"); }
-    }
-  }
-
-  document.addEventListener("input", function (e) {
-    var t = e.target;
-    var key = t.dataset && t.dataset.pvInput;
-    if (!key) return;
-    if (key === "final" || key === "map-outfit") {
-      var sh = sheetOf(shotById(ui.sheetShot), verById(ui.sheetShot, ui.sheetVer));
-      if (key === "final") { sh.prompt = t.value; sh.dirty = true; }
-      else sh.mapping[Number(t.dataset.i)].outfit = t.value;
-      return;
-    }
-    var shot = curShot();
-    var cfg = cfgOf(shot);
-    if (key === "draft") cfg.draft = t.value;
-    if (key === "prompt") {
-      cfg.prompt = t.value;
-      if (!cfg.source) cfg.source = "手动编辑";
-      else if (cfg.source.indexOf("手动编辑") < 0) cfg.source += "后手动编辑";
-      $("#pv-pstatus").innerHTML = pstatusHtml(shot);
-      var btn = $('[data-pv="plist"]');
-      var cur = promptById(shot, cfg.promptVer);
-      if (btn) btn.textContent = (cur ? cur.id : "—") + (promptDirty(shot) ? " · 已修改" : "") + " · 共 " + promptsOf(shot).length + " 版 ▾";
-    }
-  });
   document.addEventListener("change", function (e) {
     var t = e.target;
-    var key = t.dataset && t.dataset.pvInput;
-    if (!key) return;
-    if (key === "shot") { setPlaying(false); open(t.value); return; }
-    if (key === "blender") {
-      cfgOf(curShot()).blender = t.value;
-      if (t.value === "upload") toast("演示：选择 .blend 文件");
-      return;
-    }
-    if (key === "map-char" || key === "map-outfit") {
-      var shot = shotById(ui.sheetShot);
-      var ver = verById(shot.id, ui.sheetVer);
-      var sh = sheetOf(shot, ver);
-      var row = sh.mapping[Number(t.dataset.i)];
-      if (key === "map-char") {
-        row.char = t.value;
-        var c = B.charById(t.value);
-        row.outfit = c && c.look ? c.look.replace(/-/g, "、") : "";
-      }
-      if (!sh.dirty) sh.prompt = buildFinalPrompt(shot, ver, sh.mapping);
-      renderSheet();
-      if (sh.dirty) toast("提示词已手动修改过，没有自动覆盖；可在提示词里同步调整");
-    }
+    if (t.dataset && t.dataset.pvInput === "shot") { setPlaying(false); open(t.value); }
   });
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && !e.isComposing && e.target.id === "pv-draft") {
-      e.preventDefault();
-      var shot = curShot();
-      var ver = selVer(shot);
-      if (ver) edit(shot, ver);
-      return;
-    }
+    if (e.key === "Enter" && e.target.matches && e.target.matches('.pv-vnode[data-pv="sel"]')) { e.target.click(); return; }
     if (e.key === "Escape" && !e.isComposing) {
-      if (ui.sheetVer) closeSheet();
-      else if (ui.open) close();
+      if (ui.open) close();
       else if (ui.historyOpen) closeHistory();
     }
   });
   document.addEventListener("workspace:render", function () { renderHistory(); });
 
-  /* ---------- 演示数据：片段 1 已有提示词 P1、P2 和一棵白模版本树 ---------- */
+  /* ---------- 演示数据：片段 1 已有 4 个白模版本（含 Lite），v4 已生成过成片 ---------- */
 
   function seedDemo() {
     var shot = B.shots()[0];
     if (!shot || previsList(shot.id).length) return;
     var now = Date.now();
-    var p1 = savePrompt(shot, buildPrevisPrompt(shot, "struct"), "struct", "从分镜自动转写", now - 55 * 60000);
-    var lead = charsOf(shot)[0];
-    var p2 = savePrompt(shot, p1.text + "\n\n六、补充\n" + (lead ? lead.name : "主角") + "入场放慢，停车后先停顿 1 秒再下车；最后一个分镜改为缓慢环绕。", "struct", "手动编辑", now - 35 * 60000);
-    var refs = cfgOf(shot).refs.slice();
-    function add(label, base, note, minutes, p, attach) {
+    function add(label, tier, minutes) {
       return B.addVersion(shot.id, {
-        kind: "previs", model: tierModel("flash").id, resolution: "", station: false, label: label, silent: true, createdAt: now - minutes * 60000,
-        meta: { tier: "flash", base: base, note: note, attach: !!attach, prompt: p.text, promptVer: p.id, refs: refs, blender: "none" }
+        kind: "previs", model: tierModel(tier).id, resolution: "", station: false, label: label, silent: true, createdAt: now - minutes * 60000,
+        meta: { tier: tier, note: "引用分镜提示词生成", prompt: buildPrevisPrompt(shot), refs: refImages(shot) }
       });
     }
-    var v1 = add("白模 v1", null, "按提示词 P1 生成", 52, p1);
-    var v2 = add("白模 v2", v1.id, "把 0–3 秒的人物方向转向左边，并且走得快一点", 40, p1, true);
-    add("白模 v3", null, "按提示词 P2 生成", 31, p2);
-    var v4 = add("白模 v4", v2.id, "分镜 2 机位再低一点，人物离墓碑近一些", 22, p1);
-    var sh = sheetOf(shot, v4);
+    add("白模 v1", "lite", 52);
+    add("白模 v2", "flash", 40);
+    add("白模 v3", "pro", 31);
+    var v4 = add("白模 v4", "flash", 22);
     B.addVersion(shot.id, {
       kind: "final", model: "seedance-2.0", resolution: "720P", station: false, silent: true, createdAt: now - 12 * 60000,
-      meta: { previs: v4.id, previsLabel: v4.label, finalPrompt: sh.prompt + "\n\n" + APPENDIX }
+      meta: { previs: v4.id, previsLabel: v4.label, finalPrompt: buildFinalPrompt(shot, v4, mappingOf(shot)) + "\n\n" + APPENDIX }
     });
   }
 

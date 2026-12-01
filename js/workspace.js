@@ -292,7 +292,8 @@
   function previsCard(item) {
     var refd = shot().previsRef === item.key;
     return '<div class="acard ws-acard is-previs' + (refd ? " is-ref" : "") + '" role="button" tabindex="0" draggable="true" data-asset="' + item.key + '" data-kind="previs" title="点击打开白模预演，拖到编辑区作为参考视频">' +
-      '<span class="thumb pv-asset-thumb">' + (window.Previs ? Previs.thumbHtml(item.shot) : "") + '<em class="pv-asset-tag">' + (refd ? "已引用" : "白模") + "</em></span>" +
+      '<span class="thumb pv-asset-thumb">' + (window.Previs ? Previs.thumbHtml(item.shot) : "") + '<em class="pv-asset-tag">' + (refd ? "已引用" : "白模") + "</em>" +
+        (refd ? "" : '<button type="button" class="pv-asset-gen" data-act="previs-use" data-key="' + item.key + '" title="引用为当前片段的参考视频，生成视频时按白模的站位和运镜出片">' + (shot().previsRef ? "替换引用" : "引用") + "</button>") + "</span>" +
       '<span class="name">' + item.name + "</span></div>";
   }
 
@@ -2117,8 +2118,7 @@
     if (t.dataset.asset) {
       var kind = t.dataset.kind;
       if (kind === "previs") {
-        var pk = t.dataset.asset.split("/");
-        if (window.Previs) Previs.open(pk[0], pk[1]);
+        if (window.Previs) Previs.open(state.shotId, t.dataset.asset);
         return;
       }
       if (state.view === "stage" && kind === "char") { placeAsset(t.dataset.asset, null); return; }
@@ -2189,6 +2189,10 @@
     }
     if (act === "open-previs") {
       if (window.Previs) Previs.open(state.shotId);
+      return;
+    }
+    if (act === "previs-use") {
+      setPrevisRef(t.dataset.key);
       return;
     }
     if (act === "remove-previs-ref") {
